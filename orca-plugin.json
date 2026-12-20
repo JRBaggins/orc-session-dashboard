@@ -1,0 +1,154 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "orc-session-dashboard",
+  "name": "Session Dashboard",
+  "version": "0.1.0",
+  "description": "Magpie-style session usage dashboard for Orca: KPI totals (tokens, TPS, cache hit rate, requests, cost, errors), per-model and account breakdown, per-turn routing list, interactive context window treemap, and click-to-inspect full context contents for Claude Code, Codex, and Antigravity sessions.",
+  "author": {
+    "name": "JRBaggins",
+    "url": "https://github.com/JRBaggins"
+  },
+  "repository": "https://github.com/JRBaggins/orc-session-dashboard",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "pluginApi": 1,
+  "main": "src/worker.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "dashboard",
+        "title": "Session Dashboard",
+        "icon": "bar-chart-3",
+        "entry": "view/index.html",
+        "ui": "html"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "dashboard-tab",
+        "title": "Session Dashboard",
+        "extensions": [
+          ".sessiondash"
+        ],
+        "entry": "view/editor.html",
+        "frame": "isolated"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "new-session-dashboard",
+        "title": "New Session Dashboard Tab",
+        "extension": ".sessiondash",
+        "template": "templates/current.sessiondash"
+      }
+    ],
+    "commands": [
+      {
+        "id": "sessionDashboard.toggleSidebar",
+        "title": "Session Dashboard: Toggle Right Sidebar",
+        "action": "sidebar.right.toggle"
+      },
+      {
+        "id": "sessionDashboard.summary",
+        "title": "Session Dashboard: Print Active Session Summary"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "session-usage",
+        "text": "Session",
+        "icon": "bar-chart-3",
+        "tooltip": "Current session usage",
+        "command": "sessionDashboard.toggleSidebar"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.changed"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "agent.tool.after"
+      }
+    ],
+    "settings": [
+      {
+        "key": "language",
+        "title": "Display language",
+        "description": "UI language for Session Dashboard. Auto follows Orca's UI locale.",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "zh-CN",
+          "en"
+        ],
+        "enumLabels": [
+          "Auto (follow Orca)",
+          "Simplified Chinese",
+          "English"
+        ]
+      },
+      {
+        "key": "includePredictions",
+        "title": "Include prediction requests",
+        "description": "Show background requests such as composer predictions with a badge in the turn list and totals.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "pollIntervalSeconds",
+        "title": "Refresh interval (seconds)",
+        "description": "How often the open dashboard polls for updated session telemetry.",
+        "type": "integer",
+        "default": 4,
+        "minimum": 2,
+        "maximum": 30
+      },
+      {
+        "key": "magpieBin",
+        "title": "Magpie CLI path",
+        "description": "Optional absolute path to the magpie executable. Empty auto-detects /Applications/magpie.app/Contents/MacOS/magpie or magpie on PATH.",
+        "type": "string",
+        "default": "",
+        "placeholder": "Auto-detect"
+      },
+      {
+        "key": "claudeDir",
+        "title": "Claude Code folder",
+        "description": "Folder holding Claude Code's projects directory. Empty uses ~/.claude.",
+        "type": "string",
+        "default": "",
+        "placeholder": "~/.claude"
+      },
+      {
+        "key": "codexDir",
+        "title": "Codex folder",
+        "description": "Folder holding Codex's sessions directory. Empty uses ~/.codex.",
+        "type": "string",
+        "default": "",
+        "placeholder": "~/.codex"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}

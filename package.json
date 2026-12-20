@@ -1,0 +1,14 @@
+{
+  "name": "orc-session-dashboard",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Orca plugin displaying Magpie-style current session usage, per-turn routing and accounts, and interactive context window inspection.",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "validate": "orca plugin validate .",
+    "preview": "python3 -m http.server 8766"
+  },
+  "license": "MIT",
+  "repository": "github:JRBaggins/orc-session-dashboard"
+}

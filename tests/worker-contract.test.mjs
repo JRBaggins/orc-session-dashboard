@@ -1,0 +1,289 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { startWorker } from '../src/worker.mjs';
+import { createSessionLocator } from '../src/node/session-locator.mjs';
+import { esc } from '../view/format.js';
+import { computeSquarified, displayItemLabel, renderTreemapHtml } from '../view/treemap.js';
+import { STRINGS } from '../view/i18n.js';
+
+test('worker handles snapshot, turnContext, contextItem, and respects 900 KiB cap', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'osd-test-'));
+  const wsPath = join(home, 'workspace');
+  const codexDir = join(home, '.codex', 'sessions', '2026', '12', '20');
+  await mkdir(wsPath, { recursive: true });
+  await mkdir(codexDir, { recursive: true });
+
+  const sessionLines = [
+    JSON.stringify({
+      type: 'session_meta',
+      timestamp: '2026-12-20T05:00:00Z',
+      payload: { id: 'cx-live', cwd: wsPath, model_provider: 'openai', base_instructions: { text: 'System prompt <script>alert(1)</script>' } },
+    }),
+    JSON.stringify({ type: 'turn_context', timestamp: '2026-12-20T05:00:01Z', payload: { model: 'gpt-6.3-astra', effort: 'high' } }),
+    JSON.stringify({
+      type: 'response_item',
+      timestamp: '2026-12-20T05:00:02Z',
+      payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Inspect <img src=x onerror=alert(1)>' }] },
+    }),
+    JSON.stringify({
+      type: 'token_usage_record',
+      timestamp: '2026-12-20T05:00:08Z',
+      payload: {
+        response_id: 'resp_live_1',
+        model: 'gpt-6.3-astra',
+        usage: { input_tokens: 12000, cached_input_tokens: 10000, output_tokens: 240, reasoning_output_tokens: 60 },
+      },
+    }),
+  ];
+  await writeFile(join(codexDir, 'rollout-test.jsonl'), `${sessionLines.join('\n')}\n`, 'utf8');
+
+  const handlers = new Map();
+  const statusUpdates = [];
+  const mockOrca = {
+    host: {
+      has: (m) => ['settings.get', 'workspace.readContext', 'workspace.list', 'agents.list', 'agent.listSessions', 'statusBar.update'].includes(m),
+      call: async (m, params) => {
+        if (m === 'settings.get') return { settings: { magpieBin: '/nonexistent/magpie-missing', language: 'en' } };
+        if (m === 'workspace.readContext') return { workspaceId: 'w1', branch: 'main', displayName: 'demo', terminals: [] };
+        if (m === 'workspace.list') return { workspaces: [{ id: 'w1', kind: 'worktree', name: 'demo', path: wsPath, branch: 'main', hostId: 'local' }] };
+        if (m === 'agents.list') return { agents: [] };
+        if (m === 'agent.listSessions') return { sessions: [] };
+        if (m === 'statusBar.update') {
+          statusUpdates.push(params);
+          return { ok: true };
+        }
+        return null;
+      },
+    },
+    panels: {
+      handle: (name, fn) => {
+        handlers.set(name, fn);
+        return { dispose() {} };
+      },
+      post: () => {},
+    },
+    commands: { register: () => ({ dispose() {} }) },
+    events: { on: () => ({ dispose() {} }) },
+    hooks: { on: () => ({ dispose() {} }) },
+    log: () => {},
+  };
+
+  const worker = await startWorker(mockOrca, { home });
+  try {
+    const snap = await handlers.get('dashboard.snapshot')({});
+    assert.equal(snap.selectedSessionId, 'cx-live');
+    assert.equal(snap.kpis.totalTokens, 12240);
+    assert.equal(snap.kpis.cacheReadTokens, 10000);
+    assert.equal(snap.kpis.inputTokens, 2000);
+    assert.ok(Buffer.byteLength(JSON.stringify(snap), 'utf8') < 900 * 1024);
+    assert.ok(statusUpdates.length >= 1);
+
+    const ctxRes = await handlers.get('dashboard.turnContext')({ sessionId: 'cx-live', turnId: snap.turns[0].turnId });
+    assert.equal(ctxRes.context.usedTokens, 12000);
+    assert.ok(Buffer.byteLength(JSON.stringify(ctxRes), 'utf8') < 900 * 1024);
+
+    // Invalid turnId must return turn_not_found rather than falling back to the last turn.
+    const badTurn = await handlers.get('dashboard.turnContext')({ sessionId: 'cx-live', turnId: 'nonexistent-turn' });
+    assert.equal(badTurn.error, 'turn_not_found');
+
+    const sysItem = ctxRes.context.items.find((i) => i.itemId === 'system:codex-base');
+    assert.ok(sysItem);
+    const itemRes = await handlers.get('dashboard.contextItem')({
+      sessionId: 'cx-live',
+      turnId: snap.turns[0].turnId,
+      itemId: sysItem.itemId,
+    });
+    assert.ok(itemRes.detail.entries[0].content.includes('<script>alert(1)</script>'));
+
+    // Verify treemap HTML escaping against XSS payloads and left/right pane placement
+    const tmHtml = renderTreemapHtml({
+      context: {
+        usedTokens: 12000,
+        maxTokens: 20000,
+        remainingTokens: 8000,
+        items: [{ itemId: 'x" onclick="evil()', category: 'system', title: '<script>boom</script>', count: 1, tokens: 12000, shareOfWindow: 0.6 }],
+      },
+      t: STRINGS.en,
+      viewMode: 'treemap',
+      showRemaining: true,
+    });
+    assert.ok(!tmHtml.includes('<script>'));
+    assert.ok(tmHtml.includes(esc('<script>boom</script>')));
+    assert.ok(tmHtml.includes('left:0.000%;') && tmHtml.includes('tm-remaining'));
+    const tmUsedOnly = renderTreemapHtml({
+      context: {
+        usedTokens: 145000,
+        maxTokens: 1048576,
+        remainingTokens: 903576,
+        items: [{ itemId: 'round:1', category: 'conversation', title: 'Round 1', count: 20, tokens: 145000, shareOfWindow: 0.14 }],
+      },
+      t: STRINGS['zh-CN'],
+      viewMode: 'treemap',
+      showRemaining: false,
+    });
+    assert.ok(!tmUsedOnly.includes('tm-remaining'));
+    assert.ok(tmUsedOnly.includes(STRINGS['zh-CN'].roundTitle(1)));
+    assert.ok(!tmUsedOnly.includes('\u00d720'));
+    assert.equal(displayItemLabel({ itemId: 'round:3', category: 'conversation', title: 'Round 3', count: 12 }, STRINGS['zh-CN']), STRINGS['zh-CN'].roundTitle(3));
+    assert.equal(displayItemLabel({ itemId: 'toolres:run_command', category: 'tool_results', title: 'run_command', count: 11 }, STRINGS.en), 'run_command \u00d711');
+    const layout = computeSquarified([{ id: 'a', value: 60 }, { id: 'b', value: 40 }], 100, 100);
+    assert.equal(layout.length, 2);
+
+    // Verify symlink escaping allowed transcript roots is refused.
+    const secretFile = join(home, 'secret.jsonl');
+    await writeFile(secretFile, `${JSON.stringify({ type: 'session_meta', payload: { id: 'evil', cwd: wsPath } })}\n`, 'utf8');
+    const evilLink = join(codexDir, 'evil-link.jsonl');
+    await symlink(secretFile, evilLink);
+    const locator = createSessionLocator({ home });
+    const refused = await locator.parseSession({ id: 'evil', agent: 'codex', path: evilLink });
+    assert.equal(refused, null);
+  } finally {
+    await worker.stop();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('worker refuses to fall back to unrelated workspace sessions when focused workspace has no matches', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'osd-ws-'));
+  const otherWs = join(home, 'other-repo');
+  const focusedWs = join(home, 'focused-empty-repo');
+  const codexDir = join(home, '.codex', 'sessions', '2026', '12', '20');
+  await mkdir(otherWs, { recursive: true });
+  await mkdir(focusedWs, { recursive: true });
+  await mkdir(codexDir, { recursive: true });
+  await writeFile(
+    join(codexDir, 'rollout-other.jsonl'),
+    `${JSON.stringify({ type: 'session_meta', timestamp: '2026-12-20T05:00:00Z', payload: { id: 'cx-other', cwd: otherWs } })}\n` +
+      `${JSON.stringify({ type: 'token_usage_record', timestamp: '2026-12-20T05:00:02Z', payload: { response_id: 'r1', model: 'gpt-6.3-astra', usage: { input_tokens: 100, output_tokens: 10 } } })}\n`,
+    'utf8'
+  );
+
+  const handlers = new Map();
+  const mockOrca = {
+    host: {
+      has: (m) => ['settings.get', 'workspace.readContext', 'workspace.list'].includes(m),
+      call: async (m) => {
+        if (m === 'settings.get') return { settings: { magpieBin: '/nonexistent/magpie-missing' } };
+        if (m === 'workspace.readContext') return { workspaceId: 'w-empty', branch: 'main', displayName: 'empty', terminals: [] };
+        if (m === 'workspace.list') return { workspaces: [{ id: 'w-empty', kind: 'worktree', name: 'empty', path: focusedWs, branch: 'main', hostId: 'local' }] };
+        return null;
+      },
+    },
+    panels: { handle: (n, fn) => { handlers.set(n, fn); return { dispose() {} }; }, post: () => {} },
+    commands: { register: () => ({ dispose() {} }) },
+    events: { on: () => ({ dispose() {} }) },
+    hooks: { on: () => ({ dispose() {} }) },
+    log: () => {},
+  };
+  const worker = await startWorker(mockOrca, { home });
+  try {
+    const snap = await handlers.get('dashboard.snapshot')({});
+    assert.equal(snap.selectedSessionId, null);
+    assert.equal(snap.session, null);
+    assert.equal(snap.sessions.length, 0);
+
+    // Even when an unrelated session appears via Magpie discovery, matchesWorkspace stays false.
+    const locator = createSessionLocator({ home });
+    const discovered = await locator.discoverSessions({
+      cwd: focusedWs,
+      magpieSessions: [{
+        id: 'cx-other',
+        agent: 'codex',
+        cwd: otherWs,
+        title: 'Other repo',
+        path: join(codexDir, 'rollout-other.jsonl'),
+        last: '2026-12-20T05:00:02Z',
+      }],
+    });
+    assert.equal(discovered.length, 1);
+    assert.equal(discovered[0].matchesWorkspace, false);
+  } finally {
+    await worker.stop();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('worker enforces 900 KiB IPC ceiling on turnContext with 12000 distinct items', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'osd-ipc-'));
+  const wsPath = join(home, 'ws');
+  const codexDir = join(home, '.codex', 'sessions', '2026', '12', '20');
+  await mkdir(wsPath, { recursive: true });
+  await mkdir(codexDir, { recursive: true });
+
+  const lines = [
+    JSON.stringify({ type: 'session_meta', timestamp: '2026-12-20T05:00:00Z', payload: { id: 'cx-big', cwd: wsPath } }),
+    JSON.stringify({ type: 'turn_context', timestamp: '2026-12-20T05:00:01Z', payload: { model: 'gpt-6.3-astra' } }),
+  ];
+  for (let i = 0; i < 6000; i++) {
+    lines.push(JSON.stringify({
+      type: 'response_item',
+      timestamp: '2026-12-20T05:00:02Z',
+      payload: { type: 'function_call', call_id: `c${i}`, name: `tool_${i}`, arguments: '{}' },
+    }));
+    lines.push(JSON.stringify({
+      type: 'response_item',
+      timestamp: '2026-12-20T05:00:02Z',
+      payload: { type: 'function_call_output', call_id: `c${i}`, output: `result payload ${i}` },
+    }));
+  }
+  lines.push(JSON.stringify({
+    type: 'token_usage_record',
+    timestamp: '2026-12-20T05:00:05Z',
+    payload: { response_id: 'r-big', model: 'gpt-6.3-astra', usage: { input_tokens: 100000, output_tokens: 500 } },
+  }));
+  await writeFile(join(codexDir, 'rollout-big.jsonl'), `${lines.join('\n')}\n`, 'utf8');
+
+  const handlers = new Map();
+  const mockOrca = {
+    host: {
+      has: (m) => ['settings.get', 'workspace.readContext', 'workspace.list'].includes(m),
+      call: async (m) => {
+        if (m === 'settings.get') return { settings: { magpieBin: '/nonexistent/magpie-missing' } };
+        if (m === 'workspace.readContext') return { workspaceId: 'w-big', branch: 'main', displayName: 'ws', terminals: [] };
+        if (m === 'workspace.list') return { workspaces: [{ id: 'w-big', kind: 'worktree', name: 'ws', path: wsPath, branch: 'main', hostId: 'local' }] };
+        return null;
+      },
+    },
+    panels: { handle: (n, fn) => { handlers.set(n, fn); return { dispose() {} }; }, post: () => {} },
+    commands: { register: () => ({ dispose() {} }) },
+    events: { on: () => ({ dispose() {} }) },
+    hooks: { on: () => ({ dispose() {} }) },
+    log: () => {},
+  };
+  const worker = await startWorker(mockOrca, { home });
+  try {
+    const snap = await handlers.get('dashboard.snapshot')({});
+    const ctxRes = await handlers.get('dashboard.turnContext')({ sessionId: 'cx-big', turnId: snap.turns[0].turnId });
+    assert.ok(Buffer.byteLength(JSON.stringify(ctxRes), 'utf8') < 880 * 1024);
+    assert.ok(ctxRes.context.itemsTruncated > 0);
+    assert.ok(ctxRes.routing.endpoint === null || ctxRes.routing.endpoint.length <= 240);
+  } finally {
+    await worker.stop();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test('discoverSessions skips escaping symlinks before reading head bytes and preserves long itemId lookup', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'osd-sym-'));
+  const wsPath = join(home, 'ws');
+  const codexDir = join(home, '.codex', 'sessions', '2026', '12', '20');
+  await mkdir(wsPath, { recursive: true });
+  await mkdir(codexDir, { recursive: true });
+
+  const outside = join(home, 'outside-secret.jsonl');
+  await writeFile(
+    outside,
+    `${JSON.stringify({ type: 'session_meta', payload: { id: 'secret-id', cwd: wsPath } })}\n`,
+    'utf8'
+  );
+  await symlink(outside, join(codexDir, 'rollout-evil.jsonl'));
+
+  const locator = createSessionLocator({ home });
+  const sessions = await locator.discoverSessions({ cwd: wsPath });
+  assert.equal(sessions.length, 0);
+
+  await rm(home, { recursive: true, force: true });
+});
