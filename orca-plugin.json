@@ -13,6 +13,32 @@
   "repository": "https://github.com/JRBaggins/orc-session-dashboard",
   "license": "MIT",
   "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.webp",
+    "alt": "Session Dashboard showing token and cost KPIs, per-turn routing timeline, and a 7-category context window treemap"
+  },
+  "screenshots": [
+    {
+      "path": "assets/screenshot-light.webp",
+      "alt": "Full Session Dashboard tab in light mode with unified KPI strip, model and account breakdown, turn list, routing timeline, and context treemap",
+      "caption": "Session overview, turn routing timeline, and context window treemap (Light)"
+    },
+    {
+      "path": "assets/screenshot-dark.webp",
+      "alt": "Full Session Dashboard tab in warm-graphite dark mode showing session KPIs, turn metrics, and context category breakdown",
+      "caption": "Warm-graphite dark palette with 7-category context treemap (Dark)"
+    },
+    {
+      "path": "assets/screenshot-drawer.webp",
+      "alt": "Slide-over raw context inspector drawer showing full prompt and file entries with keyword search and copy controls",
+      "caption": "Click any treemap tile or content row to inspect full raw context entries"
+    },
+    {
+      "path": "assets/screenshot-zh.webp",
+      "alt": "Compact 480px right-sidebar panel views in light and dark themes with built-in Simplified Chinese localization",
+      "caption": "Responsive 480px right-sidebar panel and built-in English / Simplified Chinese UI"
+    }
+  ],
   "engines": {
     "orca": ">=1.4.248"
   },

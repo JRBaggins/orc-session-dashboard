@@ -350,3 +350,91 @@ test('manifest, README, view assets, and exported snapshot JSON contain no magpi
     await rm(home, { recursive: true, force: true });
   }
 });
+
+function isSafeRelativeAssetPath(p) {
+  return (
+    typeof p === 'string' &&
+    p.length > 0 &&
+    !p.startsWith('/') &&
+    !p.includes('\\') &&
+    !p.split('/').some((seg) => seg === '..' || seg === '.' || seg === '')
+  );
+}
+
+function readPngSize(buf) {
+  if (buf.length < 24 || buf.toString('hex', 0, 8) !== '89504e470d0a1a0a') return null;
+  if (buf.toString('ascii', 12, 16) !== 'IHDR') return null;
+  return { format: 'png', width: buf.readUInt32BE(16), height: buf.readUInt32BE(20), animated: buf.includes(Buffer.from('acTL')) };
+}
+
+function readWebpSize(buf) {
+  if (buf.length < 30 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WEBP') return null;
+  const chunk = buf.toString('ascii', 12, 16);
+  if (chunk === 'VP8X') {
+    const flags = buf[20];
+    const width = 1 + buf.readUIntLE(24, 3);
+    const height = 1 + buf.readUIntLE(27, 3);
+    return { format: 'webp', width, height, animated: Boolean(flags & 0x02) };
+  }
+  if (chunk === 'VP8L' && buf.length >= 25 && buf[20] === 0x2f) {
+    const b1 = buf[21], b2 = buf[22], b3 = buf[23], b4 = buf[24];
+    return {
+      format: 'webp',
+      width: 1 + (((b2 & 0x3f) << 8) | b1),
+      height: 1 + (((b4 & 0x0f) << 10) | (b3 << 2) | ((b2 & 0xc0) >> 6)),
+      animated: false,
+    };
+  }
+  if (chunk === 'VP8 ' && buf.length >= 30 && buf[23] === 0x9d && buf[24] === 0x01 && buf[25] === 0x2a) {
+    return {
+      format: 'webp',
+      width: buf.readUInt16LE(26) & 0x3fff,
+      height: buf.readUInt16LE(28) & 0x3fff,
+      animated: false,
+    };
+  }
+  return null;
+}
+
+function readImageInfo(buf) {
+  return readPngSize(buf) || readWebpSize(buf);
+}
+
+test('manifest image fields exist on disk and stay within Orca path, format, dimension, size, and text limits', async () => {
+  const root = new URL('..', import.meta.url).pathname;
+  const manifest = JSON.parse(await readFile(join(root, 'orca-plugin.json'), 'utf8'));
+  assert.ok(isSafeRelativeAssetPath(manifest.icon), 'icon path must be relative without traversal');
+  const iconBuf = await readFile(join(root, manifest.icon));
+  const iconMeta = readImageInfo(iconBuf);
+  assert.ok(iconMeta && ['png', 'webp'].includes(iconMeta.format) && !iconMeta.animated, 'icon must be static PNG or WebP');
+  assert.ok(iconMeta.width === iconMeta.height && iconMeta.width >= 128, 'icon must be square >= 128x128');
+  assert.ok(iconBuf.length <= 256 * 1024, 'icon must be <= 256 KB');
+
+  let totalBytes = iconBuf.length;
+  assert.ok(manifest.cover && isSafeRelativeAssetPath(manifest.cover.path), 'cover path must be relative without traversal');
+  assert.ok(typeof manifest.cover.alt === 'string' && manifest.cover.alt.length >= 1 && manifest.cover.alt.length <= 160);
+  const coverBuf = await readFile(join(root, manifest.cover.path));
+  const coverMeta = readImageInfo(coverBuf);
+  assert.ok(coverMeta && ['png', 'webp'].includes(coverMeta.format) && !coverMeta.animated, 'cover must be static raster');
+  assert.equal(coverMeta.width, 1600, 'cover width must be 1600');
+  assert.equal(coverMeta.height, 1000, 'cover height must be 1000');
+  assert.ok(coverBuf.length <= 1024 * 1024, 'cover must be <= 1024 KB');
+  totalBytes += coverBuf.length;
+
+  assert.ok(Array.isArray(manifest.screenshots) && manifest.screenshots.length > 0 && manifest.screenshots.length <= 6);
+  for (const shot of manifest.screenshots) {
+    assert.ok(isSafeRelativeAssetPath(shot.path), `${shot.path} must be relative without traversal`);
+    assert.ok(typeof shot.alt === 'string' && shot.alt.length >= 1 && shot.alt.length <= 160);
+    if (shot.caption !== undefined) {
+      assert.ok(typeof shot.caption === 'string' && shot.caption.length >= 1 && shot.caption.length <= 120);
+    }
+    const buf = await readFile(join(root, shot.path));
+    const meta = readImageInfo(buf);
+    assert.ok(meta && ['png', 'webp'].includes(meta.format) && !meta.animated, `${shot.path} must be static raster`);
+    assert.equal(meta.width, 1600, `${shot.path} width must be 1600`);
+    assert.equal(meta.height, 1000, `${shot.path} height must be 1000`);
+    assert.ok(buf.length <= 1536 * 1024, `${shot.path} must be <= 1536 KB`);
+    totalBytes += buf.length;
+  }
+  assert.ok(totalBytes <= 8 * 1024 * 1024, 'total manifest images must be <= 8 MiB');
+});

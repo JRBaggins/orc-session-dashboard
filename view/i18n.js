@@ -24,7 +24,7 @@ export const STRINGS = {
     // KPI cards
     kpiToken: 'Token',
     kpiTokenSub: (i, o, c, cw) =>
-      cw > 0 ? `输入 ${i} · 输出 ${o} · 缓存读 ${c} · 缓存写 ${cw}` : `输入 ${i} · 输出 ${o} · 缓存 ${c}`,
+      cw ? `输入 ${i} · 输出 ${o} · 缓存读 ${c} · 缓存写 ${cw}` : `输入 ${i} · 输出 ${o} · 缓存 ${c}`,
     kpiRequests: '请求',
     kpiErrors: (n) => `${n} 次失败`,
     kpiSuccessRate: (pct) => `成功 ${pct}`,
@@ -183,7 +183,7 @@ export const STRINGS = {
     // KPI cards
     kpiToken: 'Tokens',
     kpiTokenSub: (i, o, c, cw) =>
-      cw > 0 ? `In ${i} · Out ${o} · Cache R ${c} · Cache W ${cw}` : `In ${i} · Out ${o} · Cache ${c}`,
+      cw ? `In ${i} · Out ${o} · Cache R ${c} · Cache W ${cw}` : `In ${i} · Out ${o} · Cache ${c}`,
     kpiRequests: 'Requests',
     kpiErrors: (n) => `${n} failed`,
     kpiSuccessRate: (pct) => `${pct} ok`,

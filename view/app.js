@@ -350,7 +350,7 @@ function renderKpis(t, lang) {
       <div class="kpi-cell">
         <span class="kpi-label">${esc(t.kpiToken)}</span>
         <span class="kpi-val">${fmtTokens(k.totalTokens)}</span>
-        <span class="kpi-sub">${esc(t.kpiTokenSub(fmtTokens(k.inputTokens), fmtTokens(k.outputTokens), fmtTokens(k.cacheReadTokens), k.cacheWriteTokens || 0))}</span>
+        <span class="kpi-sub">${esc(t.kpiTokenSub(fmtTokens(k.inputTokens), fmtTokens(k.outputTokens), fmtTokens(k.cacheReadTokens), k.cacheWriteTokens > 0 ? fmtTokens(k.cacheWriteTokens) : ''))}</span>
       </div>
       <div class="kpi-cell">
         <span class="kpi-label">${esc(t.kpiRequests)}</span>

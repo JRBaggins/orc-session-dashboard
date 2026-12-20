@@ -2,6 +2,12 @@
 
 An Orca plugin that brings rich session telemetry, per-turn routing and account visibility, multi-tier cost accounting, and an interactive Context Window inspector to the Orca sidebar and editor tabs.
 
+## Preview
+
+| Light Mode | Dark Mode |
+| --- | --- |
+| ![Session Dashboard in light mode](assets/screenshot-light.webp) | ![Session Dashboard in dark mode](assets/screenshot-dark.webp) |
+
 ## Features
 
 1. **Session Overview KPIs & Model/Account Breakdown**
