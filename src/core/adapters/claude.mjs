@@ -316,9 +316,12 @@ export function parseClaudeTranscript(lines, { sessionId = '' } = {}) {
               output: rawUsage.output_tokens,
               cacheRead: rawUsage.cache_read_input_tokens,
               cacheWrite: rawUsage.cache_creation_input_tokens,
+              cacheWrite5m: rawUsage.cache_creation?.ephemeral_5m_input_tokens ?? 0,
+              cacheWrite1h: rawUsage.cache_creation?.ephemeral_1h_input_tokens ?? 0,
               reasoning: rawUsage.output_tokens_details?.thinking_tokens ?? 0,
             })
           : normalizeUncachedUsage();
+        const serviceTier = rawUsage ? str(rawUsage.service_tier || rawUsage.speed || '') : '';
         const startGuess = lastUserTs ?? lastTs ?? ts;
         const durationMs = ts !== null && startGuess !== null && ts > startGuess ? ts - startGuess : null;
         const errorMessage = isApiErr
@@ -335,6 +338,7 @@ export function parseClaudeTranscript(lines, { sessionId = '' } = {}) {
           endTimestampMs: ts,
           model: synthetic ? currentModel || 'unknown' : model || currentModel || 'unknown',
           effort: str(obj.perTurnEffort) || null,
+          serviceTier: serviceTier || null,
           requestId: reqId || null,
           responseId: msgId || null,
           usage,

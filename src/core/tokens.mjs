@@ -1,7 +1,7 @@
 // Token accounting normalizer, TPS/TTFT/Cache math, and CJK-aware BPE token estimator.
 // CRITICAL CONTRACT:
 // - NormalizedUsage.input ALWAYS means uncached (new) input tokens ONLY.
-// - Magpie CSV / usage.jsonl, Claude message.usage, and Antigravity transcripts report uncached input_tokens.
+// - Gateway CSV / usage.jsonl, Claude message.usage, and Antigravity transcripts report uncached input_tokens.
 // - Raw Codex transcripts report input_tokens INCLUSIVE of cached_input_tokens (total_tokens = input_tokens + output_tokens).
 
 export function emptyUsage() {
@@ -10,6 +10,8 @@ export function emptyUsage() {
     output: 0,
     cacheRead: 0,
     cacheWrite: 0,
+    cacheWrite5m: 0,
+    cacheWrite1h: 0,
     reasoning: 0,
   };
 }
@@ -20,20 +22,28 @@ function nonNegInt(value) {
 }
 
 /**
- * Normalizes uncached-style usage (Magpie, Claude, Antigravity).
+ * Normalizes uncached-style usage (gateway telemetry, Claude, Antigravity).
  */
 export function normalizeUncachedUsage({
   input = 0,
   output = 0,
   cacheRead = 0,
   cacheWrite = 0,
+  cacheWrite5m = 0,
+  cacheWrite1h = 0,
   reasoning = 0,
 } = {}) {
+  const cw = nonNegInt(cacheWrite);
+  const cw5 = nonNegInt(cacheWrite5m);
+  const cw1 = nonNegInt(cacheWrite1h);
+  const resolvedCw = Math.max(cw, cw5 + cw1);
   return {
     input: nonNegInt(input),
     output: nonNegInt(output),
     cacheRead: nonNegInt(cacheRead),
-    cacheWrite: nonNegInt(cacheWrite),
+    cacheWrite: resolvedCw,
+    cacheWrite5m: cw5,
+    cacheWrite1h: cw1,
     reasoning: nonNegInt(reasoning),
   };
 }
@@ -53,6 +63,8 @@ export function normalizeCodexInclusiveUsage(raw = {}) {
     output,
     cacheRead,
     cacheWrite,
+    cacheWrite5m: 0,
+    cacheWrite1h: 0,
     reasoning,
   };
 }
@@ -62,6 +74,8 @@ export function addUsage(target, delta) {
   target.output += nonNegInt(delta?.output);
   target.cacheRead += nonNegInt(delta?.cacheRead);
   target.cacheWrite += nonNegInt(delta?.cacheWrite);
+  target.cacheWrite5m = (target.cacheWrite5m || 0) + nonNegInt(delta?.cacheWrite5m);
+  target.cacheWrite1h = (target.cacheWrite1h || 0) + nonNegInt(delta?.cacheWrite1h);
   target.reasoning += nonNegInt(delta?.reasoning);
   return target;
 }

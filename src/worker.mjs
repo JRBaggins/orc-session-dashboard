@@ -5,6 +5,7 @@
 //   - dashboard.contextItem: paginated full raw content of a clicked context item
 import { buildContextItemDetail, buildTurnContext } from './core/context-builder.mjs';
 import { buildMergedSession } from './core/merger.mjs';
+import { createCatalogLoader } from './node/catalog-loader.mjs';
 import { createMagpieReader } from './node/magpie-reader.mjs';
 import { createSessionLocator } from './node/session-locator.mjs';
 
@@ -51,8 +52,12 @@ function jsonBytes(obj) {
   return Buffer.byteLength(JSON.stringify(obj), 'utf8');
 }
 
-export async function startWorker(orca, { now = () => Date.now(), home, notifyMs = 500 } = {}) {
-  const magpie = createMagpieReader({ home, now });
+export async function startWorker(
+  orca,
+  { now = () => Date.now(), home, magpieBin = '', catalogPaths = null, notifyMs = 500 } = {}
+) {
+  const gateway = createMagpieReader({ home, magpieBin, now });
+  const catalogLoader = createCatalogLoader({ home, catalogPaths });
   const locator = createSessionLocator({ home });
 
   let settings = {
@@ -60,7 +65,6 @@ export async function startWorker(orca, { now = () => Date.now(), home, notifyMs
     language: 'auto',
     includePredictions: true,
     pollIntervalSeconds: 4,
-    magpieBin: '',
     claudeDir: '',
     codexDir: '',
   };
@@ -69,6 +73,7 @@ export async function startWorker(orca, { now = () => Date.now(), home, notifyMs
   let lastSessionsById = new Map();
   let lastMergedById = new Map();
   let lastParsedById = new Map();
+  let lastCatalog = null;
   let lastSnapshotSummary = '';
   let notifyTimer = null;
   let stopped = false;
@@ -109,11 +114,9 @@ export async function startWorker(orca, { now = () => Date.now(), home, notifyMs
       language: ['auto', 'zh-CN', 'en'].includes(raw.language) ? raw.language : 'auto',
       includePredictions: raw.includePredictions !== false,
       pollIntervalSeconds: Math.max(2, Math.min(30, Number(raw.pollIntervalSeconds) || 4)),
-      magpieBin: typeof raw.magpieBin === 'string' ? raw.magpieBin.trim() : '',
       claudeDir: typeof raw.claudeDir === 'string' ? raw.claudeDir.trim() : '',
       codexDir: typeof raw.codexDir === 'string' ? raw.codexDir.trim() : '',
     };
-    if (next.magpieBin !== settings.magpieBin) magpie.setBinary(next.magpieBin);
     if (next.claudeDir !== settings.claudeDir || next.codexDir !== settings.codexDir) {
       locator.setDirs({ claudeDir: next.claudeDir, codexDir: next.codexDir });
     }
@@ -171,19 +174,21 @@ export async function startWorker(orca, { now = () => Date.now(), home, notifyMs
     const activeRow = (wantedWorkspaceId && rows.find((r) => r.id === wantedWorkspaceId)) || focusedRow;
     const cwd = activeRow?.path || '';
 
-    const [agentsRes, magpieSessions, activeAccounts, paneAccounts] = await Promise.all([
+    const [agentsRes, gatewaySessions, activeAccounts, paneAccounts, catalog] = await Promise.all([
       call('agents.list', activeRow?.id ? { workspaceId: activeRow.id } : undefined),
-      magpie.listSessions(),
-      magpie.readActiveAccounts(),
+      gateway.listSessions(),
+      gateway.readActiveAccounts(),
       locator.readPaneAccountLabels(),
+      catalogLoader.load(),
     ]);
+    lastCatalog = catalog;
 
     const liveAgents = Array.isArray(agentsRes?.agents) ? agentsRes.agents : [];
     const hostSessions = [];
 
     const sessions = await locator.discoverSessions({
       cwd,
-      magpieSessions,
+      magpieSessions: gatewaySessions,
       liveAgents,
       hostSessions,
     });
@@ -207,8 +212,8 @@ export async function startWorker(orca, { now = () => Date.now(), home, notifyMs
           includePredictions,
           pollIntervalSeconds: cfg.pollIntervalSeconds,
         },
-        magpieAvailable: magpie.isAvailable(),
-        magpieIndexTruncated: magpie.isIndexTruncated(),
+        gatewayAvailable: gateway.isAvailable(),
+        usageLogTruncated: gateway.isIndexTruncated(),
         transcriptTruncated: false,
         workspace: activeRow
           ? { id: activeRow.id, name: activeRow.name, branch: activeRow.branch ?? '', path: activeRow.path }
@@ -232,9 +237,9 @@ export async function startWorker(orca, { now = () => Date.now(), home, notifyMs
       };
     }
 
-    const [parsed, magpieRows] = await Promise.all([
+    const [parsed, gatewayRows] = await Promise.all([
       locator.parseSession(selectedSession),
-      magpie.usageForSession(selectedSession.id),
+      gateway.usageForSession(selectedSession.id),
     ]);
 
     if (parsed) lastParsedById.set(selectedSession.id, parsed);
@@ -245,11 +250,12 @@ export async function startWorker(orca, { now = () => Date.now(), home, notifyMs
 
     const merged = buildMergedSession({
       parsed: parsed || { agentKind: selectedSession.agent, turns: [], contextEvents: [], shapes: {} },
-      magpieRows,
+      magpieRows: gatewayRows,
       activeAccounts,
       paneAccount,
       includePredictions,
       sessionMeta: selectedSession,
+      catalog,
     });
     lastMergedById.set(selectedSession.id, merged);
 
@@ -302,8 +308,8 @@ export async function startWorker(orca, { now = () => Date.now(), home, notifyMs
         includePredictions,
         pollIntervalSeconds: cfg.pollIntervalSeconds,
       },
-      magpieAvailable: magpie.isAvailable(),
-      magpieIndexTruncated: magpie.isIndexTruncated(),
+      gatewayAvailable: gateway.isAvailable(),
+      usageLogTruncated: gateway.isIndexTruncated(),
       transcriptTruncated: Boolean(parsed?.truncated),
       workspace: activeRow
         ? { id: activeRow.id, name: clipText(activeRow.name, 120), branch: clipText(activeRow.branch ?? '', 120), path: activeRow.path }
@@ -403,7 +409,7 @@ export async function startWorker(orca, { now = () => Date.now(), home, notifyMs
       : merged.turns[merged.turns.length - 1] || null;
     if (!turn) return { error: 'turn_not_found' };
 
-    const ctx = buildTurnContext(parsed, turn);
+    const ctx = buildTurnContext(parsed, turn, { catalog: lastCatalog });
     ctx.items = ctx.items.map((it) => ({
       ...it,
       title: clipText(it.title, 200),

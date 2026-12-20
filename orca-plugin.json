@@ -5,7 +5,7 @@
   "id": "orc-session-dashboard",
   "name": "Session Dashboard",
   "version": "0.1.0",
-  "description": "Magpie-style session usage dashboard for Orca: KPI totals (tokens, TPS, cache hit rate, requests, cost, errors), per-model and account breakdown, per-turn routing list, interactive context window treemap, and click-to-inspect full context contents for Claude Code, Codex, and Antigravity sessions.",
+  "description": "Session usage and context window dashboard for Orca: KPI totals (tokens, TPS, cache hit rate, requests, cost, errors), per-model and account breakdown, per-turn routing list, interactive context window treemap, and click-to-inspect full context contents.",
   "author": {
     "name": "JRBaggins",
     "url": "https://github.com/JRBaggins"
@@ -113,14 +113,6 @@
         "default": 4,
         "minimum": 2,
         "maximum": 30
-      },
-      {
-        "key": "magpieBin",
-        "title": "Magpie CLI path",
-        "description": "Optional absolute path to the magpie executable. Empty auto-detects /Applications/magpie.app/Contents/MacOS/magpie or magpie on PATH.",
-        "type": "string",
-        "default": "",
-        "placeholder": "Auto-detect"
       },
       {
         "key": "claudeDir",

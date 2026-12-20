@@ -1,6 +1,6 @@
 // Squarified Treemap layout & HTML renderer for the Context Window card.
 // Places used context items on the left and diagonal-hatched free space on the right,
-// matching Magpie's visual hierarchy while keeping 1M-token windows legible.
+// while keeping 1M-token windows legible.
 import { esc, fmtPct, fmtTokens } from './format.js';
 
 function worstAspect(row, sideLength) {
@@ -70,14 +70,14 @@ export function computeSquarified(items, width = 100, height = 100) {
 }
 
 const CAT_META = {
-  system: { color: '#8b5cf6', tint: '#f3f0ff', darkTint: '#2b2244' },
-  tools: { color: '#0d9488', tint: '#e6f7f5', darkTint: '#143330' },
-  skills: { color: '#64748b', tint: '#f1f5f9', darkTint: '#232a36' },
-  memory: { color: '#d97706', tint: '#fff7e6', darkTint: '#362a16' },
-  files: { color: '#10b981', tint: '#e8faf3', darkTint: '#14332a' },
-  tool_results: { color: '#ea580c', tint: '#fff1e8', darkTint: '#382214' },
-  conversation: { color: '#3b82f6', tint: '#eaf2ff', darkTint: '#182842' },
-  remaining: { color: '#94a3b8', tint: 'transparent', darkTint: 'transparent' },
+  system: { color: '#764fce', border: '#e4dafc', tint: '#f8f5fe', darkColor: '#c4b0fa', darkBorder: '#473675', darkTint: '#261f3b' },
+  tools: { color: '#2794a8', border: '#cdeaf0', tint: '#f1f9fb', darkColor: '#7fd6e6', darkBorder: '#285966', darkTint: '#172d33' },
+  skills: { color: '#747c89', border: '#dfe2e7', tint: '#f4f5f7', darkColor: '#b6beca', darkBorder: '#3f4550', darkTint: '#25282e' },
+  memory: { color: '#cd8426', border: '#f5e0c0', tint: '#fdf7ee', darkColor: '#f0b86c', darkBorder: '#634720', darkTint: '#332617' },
+  files: { color: '#19916b', border: '#c6ebd9', tint: '#effaf5', darkColor: '#6edbb6', darkBorder: '#255c49', darkTint: '#152e26' },
+  tool_results: { color: '#d56132', border: '#f8d9c8', tint: '#fef5f0', darkColor: '#f5a382', darkBorder: '#693b28', darkTint: '#362119' },
+  conversation: { color: '#416dda', border: '#cdddfd', tint: '#eef3fe', darkColor: '#9ab6fa', darkBorder: '#334e87', darkTint: '#1b2640' },
+  remaining: { color: '#747c89', border: '#e4e4e8', tint: 'transparent', darkColor: '#9898a2', darkBorder: '#2f2f37', darkTint: 'transparent' },
 };
 
 /**
@@ -108,7 +108,7 @@ export function renderTreemapHtml({ context, t, viewMode = 'treemap', showRemain
         const meta = CAT_META[it.category] || CAT_META.tool_results;
         const catLabel = t.categories[it.category] || it.category;
         const label = displayItemLabel(it, t, { includeCount: true });
-        const style = `--cat-color:${meta.color};--cat-tint:${meta.tint};--cat-dark-tint:${meta.darkTint};`;
+        const style = `--cat-color:${meta.color};--cat-border:${meta.border};--cat-tint:${meta.tint};--cat-dark-color:${meta.darkColor};--cat-dark-border:${meta.darkBorder};--cat-dark-tint:${meta.darkTint};`;
         return `
           <button type="button" class="tm-grid-cell tm-cat-${esc(it.category)}" style="${style}" data-item-id="${esc(it.itemId)}" title="${esc(label)} · ${fmtTokens(it.tokens)} (${fmtPct(it.shareOfWindow, 1)})">
             <span class="tm-grid-name">${esc(label)}</span>
@@ -193,7 +193,7 @@ export function renderTreemapHtml({ context, t, viewMode = 'treemap', showRemain
       const showSub = n.w >= 10 && n.h >= 22;
       const tooltip = `${n.title} · ${fmtTokens(n.value)} (${pct}) · ${catLabel}`;
 
-      const style = `left:${n.x.toFixed(3)}%;top:${n.y.toFixed(3)}%;width:${n.w.toFixed(3)}%;height:${n.h.toFixed(3)}%;--cat-color:${meta.color};--cat-tint:${meta.tint};--cat-dark-tint:${meta.darkTint};`;
+      const style = `left:${n.x.toFixed(3)}%;top:${n.y.toFixed(3)}%;width:${n.w.toFixed(3)}%;height:${n.h.toFixed(3)}%;--cat-color:${meta.color};--cat-border:${meta.border};--cat-tint:${meta.tint};--cat-dark-color:${meta.darkColor};--cat-dark-border:${meta.darkBorder};--cat-dark-tint:${meta.darkTint};`;
 
       if (isRem) {
         return `<div class="tm-tile tm-remaining" style="${style}" title="${esc(tooltip)}">

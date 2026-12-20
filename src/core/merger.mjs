@@ -1,6 +1,6 @@
-// Merges parsed transcript turns with Magpie routing/usage records and account metadata
+// Merges parsed transcript turns with local gateway routing/usage records and account metadata
 // into unified Session KPIs, Model/Account breakdown, Errors list, and Turn ("Tune") list.
-import { estimateCostUsd } from './pricing.mjs';
+import { calculateTurnCost } from './pricing.mjs';
 import {
   addUsage,
   cacheHitRate,
@@ -30,7 +30,7 @@ function resolveAccount({ magpieRow = null, agentKind = 'codex', paneAccount = n
       (magpieRow.session_account || '').trim() ||
       (magpieRow.providerAccount || '').trim() ||
       (magpieRow.provider_key_name || '').trim();
-    if (direct) return { label: direct, source: 'magpie' };
+    if (direct) return { label: direct, source: 'gateway' };
   }
   if (paneAccount && typeof paneAccount === 'string' && paneAccount.trim()) {
     return { label: paneAccount.trim(), source: 'orca-pane' };
@@ -66,6 +66,7 @@ export function buildMergedSession({
   paneAccount = null,
   includePredictions = true,
   sessionMeta = {},
+  catalog = null,
 }) {
   const agentKind = parsed?.agentKind || sessionMeta.agent || 'codex';
   const transcriptTurns = Array.isArray(parsed?.turns) ? parsed.turns : [];
@@ -134,6 +135,8 @@ export function buildMergedSession({
           output: mRow.output_tokens ?? mRow.out ?? turn.usage?.output,
           cacheRead: mRow.cache_read_tokens ?? mRow.cache_read ?? turn.usage?.cacheRead,
           cacheWrite: mRow.cache_write_tokens ?? mRow.cache_write ?? turn.usage?.cacheWrite,
+          cacheWrite5m: mRow.cache_write_5m_tokens ?? turn.usage?.cacheWrite5m ?? 0,
+          cacheWrite1h: mRow.cache_write_1h_tokens ?? turn.usage?.cacheWrite1h ?? 0,
           reasoning: mRow.reasoning_tokens ?? mRow.reasoning ?? turn.usage?.reasoning,
         })
       : turn.usage || emptyUsage();
@@ -157,10 +160,11 @@ export function buildMergedSession({
       outputTokens: usage.output,
     });
 
-    const magpieCost = mRow && mRow.cost_usd !== '' && mRow.cost_usd !== null && mRow.cost_usd !== undefined ? Number(mRow.cost_usd) : NaN;
-    const estCost = estimateCostUsd(servedModel || model, usage);
-    const costUsd = Number.isFinite(magpieCost) && magpieCost >= 0 ? magpieCost : estCost;
-    const costSource = Number.isFinite(magpieCost) && magpieCost >= 0 ? 'magpie' : estCost !== null ? 'estimated' : 'unknown';
+    const ledgerCost = mRow && mRow.cost_usd !== '' && mRow.cost_usd !== null && mRow.cost_usd !== undefined ? Number(mRow.cost_usd) : NaN;
+    const serviceTier = String(mRow?.service_tier || mRow?.tier_served || mRow?.tier_sent || mRow?.tier_asked || turn.serviceTier || '');
+    const estCost = calculateTurnCost(servedModel || model, usage, { serviceTier, provider, catalog });
+    const costUsd = Number.isFinite(ledgerCost) && ledgerCost >= 0 ? ledgerCost : estCost;
+    const costSource = Number.isFinite(ledgerCost) && ledgerCost >= 0 ? 'ledger' : estCost !== null ? 'catalog' : 'unknown';
 
     const isError =
       turn.error === true ||
@@ -195,7 +199,7 @@ export function buildMergedSession({
       firstTextMs: Number(mRow?.first_text_ms) > 0 ? Number(mRow.first_text_ms) : null,
       decodeMs: timing.decodeMs,
       durationMs: timing.durationMs,
-      source: mRow ? 'magpie' : 'transcript',
+      source: mRow ? 'gateway' : 'transcript',
     };
 
     mergedTurns.push({
@@ -242,6 +246,8 @@ export function buildMergedSession({
       output: mRow.output_tokens ?? mRow.out,
       cacheRead: mRow.cache_read_tokens ?? mRow.cache_read,
       cacheWrite: mRow.cache_write_tokens ?? mRow.cache_write,
+      cacheWrite5m: mRow.cache_write_5m_tokens ?? 0,
+      cacheWrite1h: mRow.cache_write_1h_tokens ?? 0,
       reasoning: mRow.reasoning_tokens ?? mRow.reasoning,
     });
     const model = String(mRow.requested_model || mRow.req || mRow.model || 'unknown');
@@ -258,10 +264,11 @@ export function buildMergedSession({
       flowMs: Number(mRow.flow_ms) > 0 ? Number(mRow.flow_ms) : null,
       outputTokens: usage.output,
     });
-    const magpieCost = mRow.cost_usd !== '' && mRow.cost_usd !== null && mRow.cost_usd !== undefined ? Number(mRow.cost_usd) : NaN;
-    const estCost = estimateCostUsd(servedModel || model, usage);
-    const costUsd = Number.isFinite(magpieCost) && magpieCost >= 0 ? magpieCost : estCost;
-    const costSource = Number.isFinite(magpieCost) && magpieCost >= 0 ? 'magpie' : estCost !== null ? 'estimated' : 'unknown';
+    const ledgerCost = mRow.cost_usd !== '' && mRow.cost_usd !== null && mRow.cost_usd !== undefined ? Number(mRow.cost_usd) : NaN;
+    const serviceTier = String(mRow.service_tier || mRow.tier_served || mRow.tier_sent || mRow.tier_asked || '');
+    const estCost = calculateTurnCost(servedModel || model, usage, { serviceTier, provider, catalog });
+    const costUsd = Number.isFinite(ledgerCost) && ledgerCost >= 0 ? ledgerCost : estCost;
+    const costSource = Number.isFinite(ledgerCost) && ledgerCost >= 0 ? 'ledger' : estCost !== null ? 'catalog' : 'unknown';
     const isError = mRow.error === true || mRow.error === 'true' || Number(mRow.status) >= 400;
     const account = resolveAccount({ magpieRow: mRow, agentKind, paneAccount });
     const kind = String(mRow.kind || 'chat');
@@ -272,7 +279,7 @@ export function buildMergedSession({
     const refTurn = transcriptTurns[refIdx];
 
     mergedTurns.push({
-      turnId: `magpie:${mRow.route_id || mRow.response_id || r.idx + 1}`,
+      turnId: `gw:${mRow.route_id || mRow.response_id || r.idx + 1}`,
       eventCursor: refTurn ? refTurn.eventCursor : (parsed?.contextEvents?.length ?? 0),
       shapeHash: refTurn?.shapeHash ?? null,
       timestampMs: Number.isFinite(r.timeMs) ? r.timeMs : Date.now(),
@@ -324,7 +331,7 @@ export function buildMergedSession({
         firstTextMs: Number(mRow.first_text_ms) > 0 ? Number(mRow.first_text_ms) : null,
         decodeMs: timing.decodeMs,
         durationMs: timing.durationMs,
-        source: 'magpie',
+        source: 'gateway',
       },
     });
   }
@@ -340,7 +347,7 @@ export function buildMergedSession({
   const totalsUsage = emptyUsage();
   let costSum = 0;
   let pricedCount = 0;
-  let magpieCostCount = 0;
+  let ledgerCostCount = 0;
   let unpricedCount = 0;
   let errorCount = 0;
   let swappedCount = 0;
@@ -363,7 +370,7 @@ export function buildMergedSession({
     if (t.costUsd !== null && Number.isFinite(t.costUsd)) {
       costSum += t.costUsd;
       pricedCount += 1;
-      if (t.costSource === 'magpie') magpieCostCount += 1;
+      if (t.costSource === 'ledger') ledgerCostCount += 1;
     } else {
       unpricedCount += 1;
     }
@@ -462,14 +469,14 @@ export function buildMergedSession({
   const requests = visibleTurns.length;
   const successRate = requests > 0 ? (requests - errorCount) / requests : 1;
 
-  // Prefer Claude's recorded cost-state total when Magpie did not price the full session.
+  // Prefer Claude's recorded cost-state total when ledger data did not price the full session.
   const claudeTotalCost =
     agentKind === 'claude' &&
     parsed?.costState &&
     Number.isFinite(parsed.costState.totalCostUsd) &&
     parsed.costState.totalCostUsd >= 0 &&
     includePredictions &&
-    magpieCostCount === 0
+    ledgerCostCount === 0
       ? parsed.costState.totalCostUsd
       : null;
 
@@ -482,7 +489,7 @@ export function buildMergedSession({
     finalUnpriced = 0;
   } else if (pricedCount > 0) {
     finalCostUsd = costSum;
-    costSource = magpieCostCount === pricedCount ? 'magpie' : magpieCostCount > 0 ? 'mixed' : 'estimated';
+    costSource = ledgerCostCount === pricedCount ? 'ledger' : ledgerCostCount > 0 ? 'mixed' : 'catalog';
   } else if (requests === 0) {
     finalCostUsd = 0;
     costSource = 'none';

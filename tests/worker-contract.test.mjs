@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -71,7 +71,7 @@ test('worker handles snapshot, turnContext, contextItem, and respects 900 KiB ca
     log: () => {},
   };
 
-  const worker = await startWorker(mockOrca, { home });
+  const worker = await startWorker(mockOrca, { home, magpieBin: '/nonexistent/missing', catalogPaths: [] });
   try {
     const snap = await handlers.get('dashboard.snapshot')({});
     assert.equal(snap.selectedSessionId, 'cx-live');
@@ -178,7 +178,7 @@ test('worker refuses to fall back to unrelated workspace sessions when focused w
     hooks: { on: () => ({ dispose() {} }) },
     log: () => {},
   };
-  const worker = await startWorker(mockOrca, { home });
+  const worker = await startWorker(mockOrca, { home, magpieBin: '/nonexistent/missing', catalogPaths: [] });
   try {
     const snap = await handlers.get('dashboard.snapshot')({});
     assert.equal(snap.selectedSessionId, null);
@@ -253,7 +253,7 @@ test('worker enforces 900 KiB IPC ceiling on turnContext with 12000 distinct ite
     hooks: { on: () => ({ dispose() {} }) },
     log: () => {},
   };
-  const worker = await startWorker(mockOrca, { home });
+  const worker = await startWorker(mockOrca, { home, magpieBin: '/nonexistent/missing', catalogPaths: [] });
   try {
     const snap = await handlers.get('dashboard.snapshot')({});
     const ctxRes = await handlers.get('dashboard.turnContext')({ sessionId: 'cx-big', turnId: snap.turns[0].turnId });
@@ -286,4 +286,55 @@ test('discoverSessions skips escaping symlinks before reading head bytes and pre
   assert.equal(sessions.length, 0);
 
   await rm(home, { recursive: true, force: true });
+});
+
+test('manifest, README, view assets, and exported snapshot JSON contain no magpie branding', async () => {
+  const root = new URL('..', import.meta.url).pathname;
+  const banned = /magpie/i;
+  for (const rel of ['orca-plugin.json', 'README.md']) {
+    const content = await readFile(join(root, rel), 'utf8');
+    assert.equal(banned.test(content), false, `${rel} must not contain banned branding`);
+  }
+  const viewFiles = await readdir(join(root, 'view'));
+  for (const file of viewFiles) {
+    const content = await readFile(join(root, 'view', file), 'utf8');
+    assert.equal(banned.test(content), false, `view/${file} must not contain banned branding`);
+  }
+
+  const home = await mkdtemp(join(tmpdir(), 'osd-brand-'));
+  const wsPath = join(home, 'ws');
+  const codexDir = join(home, '.codex', 'sessions', '2026', '12', '20');
+  await mkdir(wsPath, { recursive: true });
+  await mkdir(codexDir, { recursive: true });
+  await writeFile(
+    join(codexDir, 'rollout-b.jsonl'),
+    `${JSON.stringify({ type: 'session_meta', timestamp: '2026-12-20T05:00:00Z', payload: { id: 'cx-brand', cwd: wsPath } })}\n` +
+      `${JSON.stringify({ type: 'token_usage_record', timestamp: '2026-12-20T05:00:02Z', payload: { response_id: 'rb1', model: 'gpt-6.3-astra', usage: { input_tokens: 1000, output_tokens: 50 } } })}\n`,
+    'utf8'
+  );
+  const handlers = new Map();
+  const mockOrca = {
+    host: {
+      has: (m) => ['settings.get', 'workspace.readContext', 'workspace.list'].includes(m),
+      call: async (m) => {
+        if (m === 'settings.get') return { settings: {} };
+        if (m === 'workspace.readContext') return { workspaceId: 'wb', branch: 'main', displayName: 'ws', terminals: [] };
+        if (m === 'workspace.list') return { workspaces: [{ id: 'wb', kind: 'worktree', name: 'ws', path: wsPath, branch: 'main', hostId: 'local' }] };
+        return null;
+      },
+    },
+    panels: { handle: (n, fn) => { handlers.set(n, fn); return { dispose() {} }; }, post: () => {} },
+    commands: { register: () => ({ dispose() {} }) },
+    events: { on: () => ({ dispose() {} }) },
+    hooks: { on: () => ({ dispose() {} }) },
+    log: () => {},
+  };
+  const worker = await startWorker(mockOrca, { home, magpieBin: '/nonexistent/missing', catalogPaths: [] });
+  try {
+    const snap = await handlers.get('dashboard.snapshot')({});
+    assert.equal(banned.test(JSON.stringify(snap)), false, 'snapshot JSON must not contain banned branding');
+  } finally {
+    await worker.stop();
+    await rm(home, { recursive: true, force: true });
+  }
 });

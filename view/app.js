@@ -20,13 +20,13 @@ const api = window.orca;
 const appEl = document.getElementById('app');
 
 const CAT_COLORS = {
-  system: '#8b5cf6',
-  tools: '#0d9488',
-  skills: '#64748b',
-  memory: '#d97706',
-  files: '#10b981',
-  tool_results: '#ea580c',
-  conversation: '#3b82f6',
+  system: '#764fce',
+  tools: '#2794a8',
+  skills: '#747c89',
+  memory: '#cd8426',
+  files: '#19916b',
+  tool_results: '#d56132',
+  conversation: '#416dda',
 };
 
 const state = {
@@ -315,13 +315,13 @@ function renderKpis(t, lang) {
   const costNote =
     k.costSource === 'claude-cost-state'
       ? t.kpiCostClaudeState
-      : k.costSource === 'magpie'
-        ? t.kpiCostMagpie
+      : k.costSource === 'ledger'
+        ? t.kpiCostLedger
         : k.costSource === 'mixed'
           ? t.kpiCostMixed
           : k.costSource === 'unknown'
             ? t.kpiCostUnknown
-            : t.kpiCostEstimated;
+            : t.kpiCostCatalog;
   const hitPct = fmtPct(k.cacheHitRate, 2);
 
   return `
@@ -404,11 +404,11 @@ function renderModelTable(t, lang) {
               <thead>
                 <tr>
                   <th>${esc(t.colModel)}</th>
-                  <th>${esc(t.colAccount)}</th>
+                  <th class="col-hide-narrow">${esc(t.colAccount)}</th>
                   <th class="num">${esc(t.colSpeed)}</th>
-                  <th class="num">${esc(t.colTtft)}</th>
-                  <th class="num">${esc(t.colDuration)}</th>
-                  <th class="num">${esc(t.colCache)}</th>
+                  <th class="num col-hide-narrow">${esc(t.colTtft)}</th>
+                  <th class="num col-hide-narrow">${esc(t.colDuration)}</th>
+                  <th class="num col-hide-narrow">${esc(t.colCache)}</th>
                   <th class="num">${esc(t.colRequests)}</th>
                   <th class="num">${esc(t.colCost)}</th>
                 </tr>
@@ -417,12 +417,15 @@ function renderModelTable(t, lang) {
                 ${models
                   .map(
                     (m) => `<tr>
-                      <td class="model-name">${esc(m.model)}</td>
-                      <td>${esc(m.account)}</td>
+                      <td class="model-name">
+                        <span class="model-cell-title" title="${esc(m.model)}">${esc(m.model)}</span>
+                        <span class="model-narrow-sub" title="${esc(m.account)}">${esc(m.account)} · ${fmtPct(m.cacheHitRate, 1)}${m.avgTtftMs ? ` · ${fmtDuration(m.avgTtftMs, lang)}` : ''}</span>
+                      </td>
+                      <td class="col-hide-narrow">${esc(m.account)}</td>
                       <td class="num">${fmtTps(m.avgTps, lang)}</td>
-                      <td class="num">${fmtDuration(m.avgTtftMs, lang)}</td>
-                      <td class="num">${fmtDuration(m.avgDurationMs, lang)}</td>
-                      <td class="num">${fmtPct(m.cacheHitRate, 1)}</td>
+                      <td class="num col-hide-narrow">${fmtDuration(m.avgTtftMs, lang)}</td>
+                      <td class="num col-hide-narrow">${fmtDuration(m.avgDurationMs, lang)}</td>
+                      <td class="num col-hide-narrow">${fmtPct(m.cacheHitRate, 1)}</td>
                       <td class="num">${m.requests}${m.errors > 0 ? ` / <span style="color:var(--accent-red);font-weight:600;">${m.errors}</span>` : ''}</td>
                       <td class="num" style="color:var(--accent-green);font-weight:600;">${fmtCost(m.costUsd)}${m.unpriced > 0 ? ` <span style="color:var(--accent-amber);font-size:10px;font-weight:500;">${esc(t.kpiUnpriced(m.unpriced))}</span>` : ''}</td>
                     </tr>`
@@ -539,9 +542,9 @@ function renderRoutingCard(t, lang) {
           <div class="timing-seg decode" style="width:${decodePct.toFixed(1)}%"></div>
         </div>
         <div class="timing-legend">
-          ${firstReasoning > 0 ? `<span class="timing-legend-item"><span class="dot" style="background:#8b5cf6;"></span>${esc(t.timingFirstReasoning)} ${fmtDuration(firstReasoning, lang)}</span>` : ''}
-          <span class="timing-legend-item"><span class="dot" style="background:#f97316;"></span>${esc(firstReasoning > 0 ? t.timingFirstText : t.timingTtft)} ${fmtDuration(firstReasoning > 0 ? preText : r.ttftMs, lang)}</span>
-          <span class="timing-legend-item"><span class="dot" style="background:#2563eb;"></span>${esc(t.timingDecode)} ${fmtDuration(decode, lang)}</span>
+          ${firstReasoning > 0 ? `<span class="timing-legend-item"><span class="dot" style="background:var(--timing-reasoning);"></span>${esc(t.timingFirstReasoning)} ${fmtDuration(firstReasoning, lang)}</span>` : ''}
+          <span class="timing-legend-item"><span class="dot" style="background:var(--timing-ttft);"></span>${esc(firstReasoning > 0 ? t.timingFirstText : t.timingTtft)} ${fmtDuration(firstReasoning > 0 ? preText : r.ttftMs, lang)}</span>
+          <span class="timing-legend-item"><span class="dot" style="background:var(--timing-decode);"></span>${esc(t.timingDecode)} ${fmtDuration(decode, lang)}</span>
           <span class="timing-legend-item">${esc(t.timingTotal)} ${fmtDuration(total, lang)}</span>
         </div>
       </div>
@@ -775,7 +778,7 @@ function render() {
   } else {
     const notices = [];
     if (state.snapshot.transcriptTruncated) notices.push(t.noticeTruncatedTranscript);
-    if (state.snapshot.magpieIndexTruncated) notices.push(t.noticeTruncatedMagpie);
+    if (state.snapshot.usageLogTruncated) notices.push(t.noticeTruncatedUsageLog);
     if (state.snapshot.turnsDropped > 0) notices.push(t.noticeTurnsDropped(state.snapshot.turnsDropped));
     const noticesHtml = notices.length
       ? notices.map((n) => `<div class="route-note" style="border-color:color-mix(in srgb,var(--accent-amber) 45%,transparent);color:var(--accent-amber);">${esc(n)}</div>`).join('')

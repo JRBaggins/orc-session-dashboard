@@ -4,13 +4,13 @@ import { getContextWindowLimit } from './pricing.mjs';
 import { estimateTextTokens, healthStatusForRatio, totalPromptTokens } from './tokens.mjs';
 
 export const CONTEXT_CATEGORIES = [
-  { id: 'system', color: '#8b5cf6', tint: '#f3f0ff', darkTint: '#2b2244' },
-  { id: 'tools', color: '#0d9488', tint: '#ecfdf5', darkTint: '#143330' },
-  { id: 'skills', color: '#64748b', tint: '#f1f5f9', darkTint: '#232a36' },
-  { id: 'memory', color: '#d97706', tint: '#fffbeb', darkTint: '#362a16' },
-  { id: 'files', color: '#10b981', tint: '#ecfdf5', darkTint: '#14332a' },
-  { id: 'tool_results', color: '#ea580c', tint: '#fff7ed', darkTint: '#382214' },
-  { id: 'conversation', color: '#3b82f6', tint: '#eff6ff', darkTint: '#182842' },
+  { id: 'system', color: '#764fce', tint: '#f8f5fe', darkTint: '#261f3b' },
+  { id: 'tools', color: '#2794a8', tint: '#f1f9fb', darkTint: '#172d33' },
+  { id: 'skills', color: '#747c89', tint: '#f4f5f7', darkTint: '#25282e' },
+  { id: 'memory', color: '#cd8426', tint: '#fdf7ee', darkTint: '#332617' },
+  { id: 'files', color: '#19916b', tint: '#effaf5', darkTint: '#152e26' },
+  { id: 'tool_results', color: '#d56132', tint: '#fef5f0', darkTint: '#362119' },
+  { id: 'conversation', color: '#416dda', tint: '#eef3fe', darkTint: '#1b2640' },
 ];
 
 const CATEGORY_ORDER = new Map(CONTEXT_CATEGORIES.map((c, idx) => [c.id, idx]));
@@ -175,7 +175,7 @@ function distributeLargestRemainder(items, targetInt, weightFn) {
   }
 }
 
-export function buildTurnContext(parsed, turn) {
+export function buildTurnContext(parsed, turn, { catalog = null } = {}) {
   const events = collectTurnEvents(parsed, turn);
   const baseline = computeHarnessBaseline(parsed, events, turn);
   if (baseline) events.unshift(baseline);
@@ -188,7 +188,7 @@ export function buildTurnContext(parsed, turn) {
 
   scaleGroupsToTarget(groups, actualUsed);
 
-  const maxTokens = getContextWindowLimit(turn.model, usedTokens, parsed.contextWindowLimit);
+  const maxTokens = getContextWindowLimit(turn.model, usedTokens, parsed.contextWindowLimit, { catalog });
   const remainingTokens = Math.max(0, maxTokens - usedTokens);
   const usedRatio = maxTokens > 0 ? Math.min(1, usedTokens / maxTokens) : 0;
   const cacheRead = turn.usage?.cacheRead ?? 0;
