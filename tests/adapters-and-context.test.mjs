@@ -3,7 +3,7 @@ import test from 'node:test';
 import { parseAgyTranscript } from '../src/core/adapters/agy.mjs';
 import { parseClaudeTranscript } from '../src/core/adapters/claude.mjs';
 import { parseCodexTranscript } from '../src/core/adapters/codex.mjs';
-import { buildContextItemDetail, buildTurnContext } from '../src/core/context-builder.mjs';
+import { buildContextItemDetail, buildTurnContext, CONTEXT_CATEGORIES } from '../src/core/context-builder.mjs';
 
 test('parses Claude transcript with api-request-shape, tools, files, skills, errors, and full content detail', () => {
   const lines = [
@@ -272,4 +272,22 @@ test('preserves itemId longer than 512 characters unmutated in buildTurnContext 
   assert.equal(ctx.items[0].itemId, longId);
   const detail = buildContextItemDetail(parsed, parsed.turns[0], longId);
   assert.equal(detail.itemId, longId);
+});
+
+test('CONTEXT_CATEGORIES exposes exact reference light and dark colors', () => {
+  const byId = Object.fromEntries(CONTEXT_CATEGORIES.map((c) => [c.id, c]));
+  assert.equal(byId.system.color, '#7c3aed');
+  assert.equal(byId.system.darkColor, '#a78bfa');
+  assert.equal(byId.tools.color, '#0891b2');
+  assert.equal(byId.tools.darkColor, '#22d3ee');
+  assert.equal(byId.skills.color, '#64748b');
+  assert.equal(byId.skills.darkColor, '#94a3b8');
+  assert.equal(byId.memory.color, '#d97706');
+  assert.equal(byId.memory.darkColor, '#fbbf24');
+  assert.equal(byId.files.color, '#059669');
+  assert.equal(byId.files.darkColor, '#34d399');
+  assert.equal(byId.tool_results.color, '#ea580c');
+  assert.equal(byId.tool_results.darkColor, '#fdba74');
+  assert.equal(byId.conversation.color, '#2563eb');
+  assert.equal(byId.conversation.darkColor, '#60a5fa');
 });

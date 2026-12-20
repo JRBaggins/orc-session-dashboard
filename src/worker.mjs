@@ -63,6 +63,7 @@ export async function startWorker(
   let settings = {
     at: -Infinity,
     language: 'auto',
+    theme: 'auto',
     includePredictions: true,
     pollIntervalSeconds: 4,
     claudeDir: '',
@@ -112,6 +113,7 @@ export async function startWorker(
     const next = {
       at: now(),
       language: ['auto', 'zh-CN', 'en'].includes(raw.language) ? raw.language : 'auto',
+      theme: ['auto', 'light', 'dark'].includes(raw.theme) ? raw.theme : 'auto',
       includePredictions: raw.includePredictions !== false,
       pollIntervalSeconds: Math.max(2, Math.min(30, Number(raw.pollIntervalSeconds) || 4)),
       claudeDir: typeof raw.claudeDir === 'string' ? raw.claudeDir.trim() : '',
@@ -209,6 +211,7 @@ export async function startWorker(
         generatedAt: now(),
         settings: {
           language: cfg.language,
+          theme: cfg.theme,
           includePredictions,
           pollIntervalSeconds: cfg.pollIntervalSeconds,
         },
@@ -305,6 +308,7 @@ export async function startWorker(
       generatedAt: now(),
       settings: {
         language: cfg.language,
+        theme: cfg.theme,
         includePredictions,
         pollIntervalSeconds: cfg.pollIntervalSeconds,
       },

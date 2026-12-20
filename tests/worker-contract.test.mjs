@@ -112,7 +112,7 @@ test('worker handles snapshot, turnContext, contextItem, and respects 900 KiB ca
     });
     assert.ok(!tmHtml.includes('<script>'));
     assert.ok(tmHtml.includes(esc('<script>boom</script>')));
-    assert.ok(tmHtml.includes('left:0.000%;') && tmHtml.includes('tm-remaining'));
+    assert.ok(tmHtml.includes('--x:0.000%;') && tmHtml.includes('k-system') && tmHtml.includes('tm-remaining'));
     const tmUsedOnly = renderTreemapHtml({
       context: {
         usedTokens: 145000,
@@ -166,7 +166,7 @@ test('worker refuses to fall back to unrelated workspace sessions when focused w
     host: {
       has: (m) => ['settings.get', 'workspace.readContext', 'workspace.list'].includes(m),
       call: async (m) => {
-        if (m === 'settings.get') return { settings: { magpieBin: '/nonexistent/magpie-missing' } };
+        if (m === 'settings.get') return { settings: { magpieBin: '/nonexistent/magpie-missing', theme: 'light' } };
         if (m === 'workspace.readContext') return { workspaceId: 'w-empty', branch: 'main', displayName: 'empty', terminals: [] };
         if (m === 'workspace.list') return { workspaces: [{ id: 'w-empty', kind: 'worktree', name: 'empty', path: focusedWs, branch: 'main', hostId: 'local' }] };
         return null;
@@ -184,6 +184,7 @@ test('worker refuses to fall back to unrelated workspace sessions when focused w
     assert.equal(snap.selectedSessionId, null);
     assert.equal(snap.session, null);
     assert.equal(snap.sessions.length, 0);
+    assert.equal(snap.settings.theme, 'light');
 
     // Even when an unrelated session appears via Magpie discovery, matchesWorkspace stays false.
     const locator = createSessionLocator({ home });
@@ -241,7 +242,7 @@ test('worker enforces 900 KiB IPC ceiling on turnContext with 12000 distinct ite
     host: {
       has: (m) => ['settings.get', 'workspace.readContext', 'workspace.list'].includes(m),
       call: async (m) => {
-        if (m === 'settings.get') return { settings: { magpieBin: '/nonexistent/magpie-missing' } };
+        if (m === 'settings.get') return { settings: { magpieBin: '/nonexistent/magpie-missing', theme: 'light' } };
         if (m === 'workspace.readContext') return { workspaceId: 'w-big', branch: 'main', displayName: 'ws', terminals: [] };
         if (m === 'workspace.list') return { workspaces: [{ id: 'w-big', kind: 'worktree', name: 'ws', path: wsPath, branch: 'main', hostId: 'local' }] };
         return null;
@@ -291,7 +292,7 @@ test('discoverSessions skips escaping symlinks before reading head bytes and pre
 test('manifest, README, view assets, and exported snapshot JSON contain no magpie branding', async () => {
   const root = new URL('..', import.meta.url).pathname;
   const banned = /magpie/i;
-  for (const rel of ['orca-plugin.json', 'README.md']) {
+  for (const rel of ['package.json', 'orca-plugin.json', 'README.md']) {
     const content = await readFile(join(root, rel), 'utf8');
     assert.equal(banned.test(content), false, `${rel} must not contain banned branding`);
   }
@@ -312,12 +313,13 @@ test('manifest, README, view assets, and exported snapshot JSON contain no magpi
       `${JSON.stringify({ type: 'token_usage_record', timestamp: '2026-12-20T05:00:02Z', payload: { response_id: 'rb1', model: 'gpt-6.3-astra', usage: { input_tokens: 1000, output_tokens: 50 } } })}\n`,
     'utf8'
   );
+  let configuredTheme;
   const handlers = new Map();
   const mockOrca = {
     host: {
       has: (m) => ['settings.get', 'workspace.readContext', 'workspace.list'].includes(m),
       call: async (m) => {
-        if (m === 'settings.get') return { settings: {} };
+        if (m === 'settings.get') return { settings: configuredTheme ? { theme: configuredTheme } : {} };
         if (m === 'workspace.readContext') return { workspaceId: 'wb', branch: 'main', displayName: 'ws', terminals: [] };
         if (m === 'workspace.list') return { workspaces: [{ id: 'wb', kind: 'worktree', name: 'ws', path: wsPath, branch: 'main', hostId: 'local' }] };
         return null;
@@ -332,9 +334,19 @@ test('manifest, README, view assets, and exported snapshot JSON contain no magpi
   const worker = await startWorker(mockOrca, { home, magpieBin: '/nonexistent/missing', catalogPaths: [] });
   try {
     const snap = await handlers.get('dashboard.snapshot')({});
+    assert.equal(snap.settings.theme, 'auto');
     assert.equal(banned.test(JSON.stringify(snap)), false, 'snapshot JSON must not contain banned branding');
   } finally {
     await worker.stop();
+  }
+
+  configuredTheme = 'light';
+  const workerLight = await startWorker(mockOrca, { home, magpieBin: '/nonexistent/missing', catalogPaths: [] });
+  try {
+    const snapLight = await handlers.get('dashboard.snapshot')({});
+    assert.equal(snapLight.settings.theme, 'light');
+  } finally {
+    await workerLight.stop();
     await rm(home, { recursive: true, force: true });
   }
 });

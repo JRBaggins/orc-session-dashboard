@@ -19,18 +19,20 @@ import { displayItemLabel, renderTreemapHtml } from './treemap.js';
 const api = window.orca;
 const appEl = document.getElementById('app');
 
-const CAT_COLORS = {
-  system: '#764fce',
-  tools: '#2794a8',
-  skills: '#747c89',
-  memory: '#cd8426',
-  files: '#19916b',
-  tool_results: '#d56132',
-  conversation: '#416dda',
-};
+const ICON_TREEMAP =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2" width="7.2" height="12" rx="1.6"/><rect x="10.2" y="2" width="4.3" height="6.2" rx="1.4"/><rect x="10.2" y="9.7" width="4.3" height="4.3" rx="1.4"/></svg>';
+const ICON_GRID =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2" width="3.5" height="3.5" rx="0.9"/><rect x="6.25" y="2" width="3.5" height="3.5" rx="0.9"/><rect x="11" y="2" width="3.5" height="3.5" rx="0.9"/><rect x="1.5" y="6.25" width="3.5" height="3.5" rx="0.9"/><rect x="6.25" y="6.25" width="3.5" height="3.5" rx="0.9"/><rect x="11" y="6.25" width="3.5" height="3.5" rx="0.9"/><rect x="1.5" y="10.5" width="3.5" height="3.5" rx="0.9"/><rect x="6.25" y="10.5" width="3.5" height="3.5" rx="0.9"/><rect x="11" y="10.5" width="3.5" height="3.5" rx="0.9"/></svg>';
+const ICON_THEME_AUTO =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11Z" fill="currentColor"/></svg>';
+const ICON_THEME_LIGHT =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+const ICON_THEME_DARK =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12.7 9.9A5 5 0 0 1 6.1 3.3a5.5 5.5 0 1 0 6.6 6.6Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>';
 
 const state = {
   langOverride: null, // 'zh-CN' | 'en' | null (auto)
+  themeOverride: null, // 'light' | 'dark' | null (auto / setting)
   includePredictions: null,
   selectedSessionId: null,
   selectedTurnId: null,
@@ -67,6 +69,23 @@ const state = {
 function currentLang() {
   if (state.langOverride) return state.langOverride;
   return resolveLang(state.snapshot?.settings?.language || 'auto', api?.locale || '');
+}
+
+function currentThemePref() {
+  if (state.themeOverride === 'auto' || state.themeOverride === 'light' || state.themeOverride === 'dark') {
+    return state.themeOverride;
+  }
+  const configured = state.snapshot?.settings?.theme;
+  return configured === 'light' || configured === 'dark' ? configured : 'auto';
+}
+
+function applyTheme() {
+  const pref = currentThemePref();
+  if (pref === 'light' || pref === 'dark') {
+    document.documentElement.dataset.theme = pref;
+  } else {
+    delete document.documentElement.dataset.theme;
+  }
 }
 
 function tr() {
@@ -292,16 +311,18 @@ function renderTopbar(t) {
     ? state.includePredictions
     : snap?.settings?.includePredictions !== false;
   const isLive = Boolean(snap?.session?.running);
-  const agent = snap?.session?.agent || '';
+  const themePref = currentThemePref();
+  const themeIcon = themePref === 'light' ? ICON_THEME_LIGHT : themePref === 'dark' ? ICON_THEME_DARK : ICON_THEME_AUTO;
+  const themeLabel = themePref === 'light' ? t.themeLight : themePref === 'dark' ? t.themeDark : t.themeAuto;
 
   return `
     <header class="topbar">
       <select id="session-select" class="session-select" aria-label="Session">${optionsHtml}</select>
-      ${isLive ? `<span class="badge live">${esc(t.live)}</span>` : ''}
-      ${agent ? `<span class="badge agent">${esc(agentDisplayName(agent))}</span>` : ''}
+      ${isLive ? `<span class="chip-live">${esc(t.live)}</span>` : ''}
       <button type="button" id="btn-pred" class="pill-btn ${predActive ? 'active' : ''}">${esc(predActive ? t.includePredictions : t.chatOnly)}</button>
       <button type="button" id="btn-refresh" class="pill-btn">${esc(t.refresh)}</button>
       <button type="button" id="btn-export" class="pill-btn">${esc(t.exportJson)}</button>
+      <button type="button" id="btn-theme" class="pill-btn icon-btn" title="${esc(themeLabel)}" aria-label="${esc(themeLabel)}">${themeIcon}</button>
       <button type="button" id="btn-lang" class="pill-btn">${esc(t.langSwitch)}</button>
     </header>
   `;
@@ -325,13 +346,13 @@ function renderKpis(t, lang) {
   const hitPct = fmtPct(k.cacheHitRate, 2);
 
   return `
-    <section class="kpi-grid">
-      <div class="kpi-card">
+    <section class="kpi-strip">
+      <div class="kpi-cell">
         <span class="kpi-label">${esc(t.kpiToken)}</span>
         <span class="kpi-val">${fmtTokens(k.totalTokens)}</span>
         <span class="kpi-sub">${esc(t.kpiTokenSub(fmtTokens(k.inputTokens), fmtTokens(k.outputTokens), fmtTokens(k.cacheReadTokens), k.cacheWriteTokens || 0))}</span>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-cell">
         <span class="kpi-label">${esc(t.kpiRequests)}</span>
         <span class="kpi-val">${fmtCount(k.requests)}</span>
         <span class="kpi-sub">
@@ -341,24 +362,24 @@ function renderKpis(t, lang) {
           ${hasTraffic ? `<br/>↑ ${fmtBytes(k.upBytes)} · ↓ ${fmtBytes(k.downBytes)}` : ''}
         </span>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-cell">
         <span class="kpi-label">${esc(t.kpiCost)}</span>
-        <span class="kpi-val green">${fmtCost(k.costUsd)}</span>
+        <span class="kpi-val cost">${fmtCost(k.costUsd)}</span>
         <span class="kpi-sub">
           ${esc(costNote)}
-          ${k.unpricedCount > 0 ? ` · <span style="color:var(--accent-amber);">${esc(t.kpiUnpriced(k.unpricedCount))}</span>` : ''}
+          ${k.unpricedCount > 0 ? ` · <span class="warn-text">${esc(t.kpiUnpriced(k.unpricedCount))}</span>` : ''}
           ${avgCost !== null ? `<br/>${esc(t.kpiAvgPerTurn(fmtCost(avgCost)))}` : ''}
         </span>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-cell">
         <span class="kpi-label">${esc(t.kpiCacheHit)}</span>
         <span class="kpi-val">${hitPct}</span>
-        <div class="progress-track"><div class="progress-fill" style="width:${Math.min(100, (k.cacheHitRate || 0) * 100).toFixed(1)}%"></div></div>
+        <div class="meter"><div class="meter-fill" style="width:${Math.min(100, (k.cacheHitRate || 0) * 100).toFixed(1)}%"></div></div>
         <span class="kpi-sub">${esc(t.kpiCacheSub(fmtTokens(k.cacheReadTokens), fmtTokens(k.inputTokens)))}</span>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-cell">
         <span class="kpi-label">${esc(t.kpiTps)}</span>
-        <span class="kpi-val">${k.avgTps ? `${Math.round(k.avgTps)} ` : '—'}<span class="muted" style="font-size:12px;font-weight:500;">${k.avgTps ? esc(t.tpsUnit) : ''}</span></span>
+        <span class="kpi-val">${k.avgTps ? `${Math.round(k.avgTps)} ` : '—'}<span class="unit">${k.avgTps ? esc(t.tpsUnit) : ''}</span></span>
         <span class="kpi-sub">${esc(t.kpiTimed(k.timedCount))}${k.avgTtftMs ? `<br/>${esc(t.kpiAvgTtft(fmtDuration(k.avgTtftMs, lang)))}` : ''}</span>
       </div>
     </section>
@@ -372,14 +393,14 @@ function renderErrorsBanner(t) {
   return `
     <section class="card error-card">
       <div class="card-head">
-        <h3 class="card-title" style="color:var(--accent-red);">${esc(t.errorBannerTitle)} (${errors.length})</h3>
-        ${errors.length > 4 ? `<button type="button" id="btn-toggle-errors" class="pill-btn">${esc(state.showAllErrors ? t.showLess : t.showMore)}</button>` : ''}
+        <h3 class="card-title" style="color:var(--red);">${esc(t.errorBannerTitle)} (${errors.length})</h3>
+        ${errors.length > 4 ? `<button type="button" id="btn-toggle-errors" class="ghost-btn">${esc(state.showAllErrors ? t.showLess : t.showMore)}</button>` : ''}
       </div>
       <div class="error-list">
         ${shown
           .map(
             (e) => `<button type="button" class="error-row" data-jump-turn="${esc(e.turnId)}">
-              <strong>#${e.turnNumber} · ${fmtClock(e.timestampMs)}</strong> · ${esc(e.model)} · ${esc(e.account)}${e.status ? ` · HTTP ${e.status}` : ''}
+              <strong>#${e.turnNumber} · ${fmtClock(e.timestampMs)}</strong> · ${esc(e.model)} · ${esc(e.account)}${e.status ? ` · HTTP ${esc(e.status)}` : ''}
               <div class="muted">${esc(e.message)}</div>
             </button>`
           )
@@ -396,7 +417,7 @@ function renderModelTable(t, lang) {
     <section class="card">
       <div class="card-head" style="margin-bottom:${state.showModelTable ? '8px' : '0'};">
         <h3 class="card-title">${esc(t.modelTableTitle)} (${models.length})</h3>
-        <button type="button" id="btn-toggle-models" class="pill-btn">${esc(state.showModelTable ? t.showLess : t.showMore)}</button>
+        <button type="button" id="btn-toggle-models" class="ghost-btn">${esc(state.showModelTable ? t.showLess : t.showMore)}</button>
       </div>
       ${state.showModelTable
         ? `<div class="table-scroll">
@@ -426,8 +447,8 @@ function renderModelTable(t, lang) {
                       <td class="num col-hide-narrow">${fmtDuration(m.avgTtftMs, lang)}</td>
                       <td class="num col-hide-narrow">${fmtDuration(m.avgDurationMs, lang)}</td>
                       <td class="num col-hide-narrow">${fmtPct(m.cacheHitRate, 1)}</td>
-                      <td class="num">${m.requests}${m.errors > 0 ? ` / <span style="color:var(--accent-red);font-weight:600;">${m.errors}</span>` : ''}</td>
-                      <td class="num" style="color:var(--accent-green);font-weight:600;">${fmtCost(m.costUsd)}${m.unpriced > 0 ? ` <span style="color:var(--accent-amber);font-size:10px;font-weight:500;">${esc(t.kpiUnpriced(m.unpriced))}</span>` : ''}</td>
+                      <td class="num">${m.requests}${m.errors > 0 ? ` / <span class="err-count">${m.errors}</span>` : ''}</td>
+                      <td class="num cost-cell">${fmtCost(m.costUsd)}${m.unpriced > 0 ? ` <span class="unpriced-tag">${esc(t.kpiUnpriced(m.unpriced))}</span>` : ''}</td>
                     </tr>`
                   )
                   .join('')}
@@ -467,29 +488,39 @@ function renderTurnList(t, lang) {
 
           const prevChrono = turnByNumber.get(turn.turnNumber - 1) || null;
           const isFirstOfRound = !prevChrono || prevChrono.roundNumber !== turn.roundNumber;
-          const previewText = isFirstOfRound
-            ? (turn.promptPreview || turn.replyPreview)
-            : (turn.replyPreview || turn.promptPreview);
+          const previewText = turn.error && turn.errorMessage
+            ? turn.errorMessage
+            : isFirstOfRound
+              ? (turn.promptPreview || turn.replyPreview)
+              : (turn.replyPreview || turn.promptPreview);
+          const modelLabel = turn.swapped && turn.servedModel && turn.servedModel !== turn.model
+            ? `${turn.model} → ${turn.servedModel}`
+            : turn.model;
 
           return `
-            <button type="button" class="turn-row ${isSel ? 'selected' : ''}" data-turn-id="${esc(turn.turnId)}">
-              <div class="turn-top">
-                <span class="turn-num">#${turn.turnNumber}</span>
+            <button type="button" class="turn-row ${isSel ? 'selected' : ''}" aria-pressed="${isSel ? 'true' : 'false'}" data-turn-id="${esc(turn.turnId)}">
+              <span class="turn-rail">
                 <span class="turn-time">${fmtClock(turn.timestampMs)}</span>
-                <span class="turn-model">${esc(turn.swapped && turn.servedModel && turn.servedModel !== turn.model ? `${turn.model} → ${turn.servedModel}` : turn.model)}</span>
-                ${turn.isPrediction ? `<span class="badge pred">${esc(t.badgePrediction)}</span>` : ''}
-                ${turn.swapped ? `<span class="badge swap">${esc(t.badgeSwapped)}</span>` : ''}
-                ${turn.error ? `<span class="badge err">${esc(t.badgeError)}</span>` : ''}
-              </div>
-              <div class="turn-account">
-                <span class="status-dot ${turn.error ? 'err' : ''}"></span>
-                <span>${esc(turn.account)}</span>
-                ${turn.effort ? `<span class="muted">· ${esc(turn.effort)}</span>` : ''}
-              </div>
-              <div class="turn-metrics">
-                ${esc(metrics.join(' · '))} · <span class="cost">${fmtCost(turn.costUsd)}</span>
-              </div>
-              ${previewText ? `<div class="turn-preview">${esc(previewText)}</div>` : ''}
+                <span class="turn-num">#${turn.turnNumber}</span>
+              </span>
+              <span class="turn-main">
+                <span class="turn-line-1">
+                  <span class="turn-model" title="${esc(modelLabel)}">${esc(modelLabel)}</span>
+                  ${turn.isPrediction ? `<span class="tag-quiet">${esc(t.badgePrediction)}</span>` : ''}
+                  ${turn.swapped ? `<span class="tag-swap">${esc(t.badgeSwapped)}</span>` : ''}
+                  ${turn.error ? `<span class="tag-err">${esc(t.badgeError)}</span>` : ''}
+                  <span class="turn-acct-inline" title="${esc(turn.account)}">
+                    <span class="status-dot ${turn.error ? 'err' : ''}"></span>
+                    <span class="turn-acct-name">${esc(turn.account)}</span>
+                    ${turn.effort ? `<span class="muted">· ${esc(turn.effort)}</span>` : ''}
+                  </span>
+                </span>
+                <span class="turn-line-2">
+                  ${metrics.map((m, idx) => `<span class="turn-metric-nowrap">${esc(m)}${idx < metrics.length - 1 ? ' ·' : ''}</span>`).join('')}
+                  <span class="cost-metric">${fmtCost(turn.costUsd)}</span>
+                </span>
+                ${previewText ? `<span class="turn-preview${turn.error && turn.errorMessage ? ' err' : ''}">${esc(previewText)}</span>` : ''}
+              </span>
             </button>
           `;
         })
@@ -500,13 +531,15 @@ function renderTurnList(t, lang) {
     <section class="card">
       <div class="card-head">
         <h3 class="card-title">${esc(t.turnsTitle)} (${list.length}/${allTurns.length})</h3>
-        <button type="button" id="btn-sort-turns" class="pill-btn">${esc(state.turnSort === 'newest' ? t.sortNewest : t.sortOldest)}</button>
+        <button type="button" id="btn-sort-turns" class="ghost-btn">${esc(state.turnSort === 'newest' ? t.sortNewest : t.sortOldest)}</button>
       </div>
       <div class="turn-controls">
         <input id="turn-search" class="turn-search" type="search" value="${esc(state.turnSearch)}" placeholder="${esc(t.turnsSearchPlaceholder)}" />
-        <button type="button" class="pill-btn ${state.turnFilter === 'all' ? 'active' : ''}" data-turn-filter="all">${esc(t.filterAll)}</button>
-        <button type="button" class="pill-btn ${state.turnFilter === 'chat' ? 'active' : ''}" data-turn-filter="chat">${esc(t.filterChat)}</button>
-        <button type="button" class="pill-btn ${state.turnFilter === 'errors' ? 'active' : ''}" data-turn-filter="errors">${esc(t.filterErrors)}</button>
+        <div class="segs" role="tablist">
+          <button type="button" class="seg-opt ${state.turnFilter === 'all' ? 'active' : ''}" data-turn-filter="all">${esc(t.filterAll)}</button>
+          <button type="button" class="seg-opt ${state.turnFilter === 'chat' ? 'active' : ''}" data-turn-filter="chat">${esc(t.filterChat)}</button>
+          <button type="button" class="seg-opt ${state.turnFilter === 'errors' ? 'active' : ''}" data-turn-filter="errors">${esc(t.filterErrors)}</button>
+        </div>
       </div>
       <div class="turn-list">${rowsHtml}</div>
     </section>
@@ -524,7 +557,7 @@ function renderRoutingCard(t, lang) {
   const tok = fmtTokens(tc.context?.usedTokens || 0);
   const cachePct = fmtPct(tc.context?.promptCache?.hitRate || 0, 2);
 
-  let timingHtml = `<div class="muted" style="font-size:11px;margin-top:6px;">${esc(r.ttftMs > 0 ? t.timingIncomplete(fmtDuration(r.ttftMs, lang)) : t.timingNoBreakdown)}</div>`;
+  let timingHtml = `<div class="rt-time-note">${esc(r.ttftMs > 0 ? t.timingIncomplete(fmtDuration(r.ttftMs, lang)) : t.timingNoBreakdown)}</div>`;
   if (r.ttftMs && r.durationMs && r.durationMs > 0) {
     const total = Math.max(r.durationMs, r.ttftMs);
     const decode = Math.max(0, r.decodeMs || total - r.ttftMs);
@@ -534,19 +567,21 @@ function renderRoutingCard(t, lang) {
     const preTextPct = (preText / total) * 100;
     const decodePct = Math.max(0, 100 - reasoningPct - preTextPct);
     timingHtml = `
-      <div style="margin-top:8px;">
-        <div style="font-size:11.5px;font-weight:600;">${esc(t.timingTitle)}</div>
-        <div class="timing-bar">
-          ${firstReasoning > 0 ? `<div class="timing-seg reasoning" style="width:${reasoningPct.toFixed(1)}%"></div>` : ''}
-          <div class="timing-seg ttft" style="width:${preTextPct.toFixed(1)}%"></div>
-          <div class="timing-seg decode" style="width:${decodePct.toFixed(1)}%"></div>
+      <div class="rt-time">
+        <div class="rt-time-head">
+          <span class="rt-time-title">${esc(t.timingTitle)}</span>
         </div>
-        <div class="timing-legend">
-          ${firstReasoning > 0 ? `<span class="timing-legend-item"><span class="dot" style="background:var(--timing-reasoning);"></span>${esc(t.timingFirstReasoning)} ${fmtDuration(firstReasoning, lang)}</span>` : ''}
-          <span class="timing-legend-item"><span class="dot" style="background:var(--timing-ttft);"></span>${esc(firstReasoning > 0 ? t.timingFirstText : t.timingTtft)} ${fmtDuration(firstReasoning > 0 ? preText : r.ttftMs, lang)}</span>
-          <span class="timing-legend-item"><span class="dot" style="background:var(--timing-decode);"></span>${esc(t.timingDecode)} ${fmtDuration(decode, lang)}</span>
-          <span class="timing-legend-item">${esc(t.timingTotal)} ${fmtDuration(total, lang)}</span>
+        <div class="rt-time-bar">
+          ${firstReasoning > 0 ? `<span class="rt-time-seg reasoning" style="width:${reasoningPct.toFixed(1)}%"></span>` : ''}
+          <span class="rt-time-seg ttft" style="width:${preTextPct.toFixed(1)}%"></span>
+          <span class="rt-time-seg decode" style="width:${decodePct.toFixed(1)}%"></span>
         </div>
+        <ul class="rt-time-legend">
+          ${firstReasoning > 0 ? `<li class="reasoning">${esc(t.timingFirstReasoning)} ${fmtDuration(firstReasoning, lang)}</li>` : ''}
+          <li class="ttft">${esc(firstReasoning > 0 ? t.timingFirstText : t.timingTtft)} ${fmtDuration(firstReasoning > 0 ? preText : r.ttftMs, lang)}</li>
+          <li class="decode">${esc(t.timingDecode)} ${fmtDuration(decode, lang)}</li>
+          <li class="total">${esc(t.timingTotal)} ${fmtDuration(total, lang)}</li>
+        </ul>
       </div>
     `;
   }
@@ -555,24 +590,36 @@ function renderRoutingCard(t, lang) {
     <section class="card">
       <div class="card-head">
         <h3 class="card-title">${esc(t.routingTitle(fmtDateTime(tc.timestampMs), tc.turnNumber))}</h3>
-        ${tc.error ? `<span class="badge err">${esc(t.badgeError)}${tc.errorStatus ? ` ${tc.errorStatus}` : ''}</span>` : ''}
+        ${tc.error ? `<span class="tag-err">${esc(t.badgeError)}${tc.errorStatus ? ` ${esc(tc.errorStatus)}` : ''}</span>` : ''}
       </div>
-      <ul class="route-bullets">
-        <li>${esc(t.routeFlow(agentName, tc.model, tc.provider || 'unknown'))}</li>
-        ${tc.isPrediction ? `<li class="route-note">${esc(t.routePredictionNote)}</li>` : ''}
-        <li>${esc(t.routeAccountLine(tc.account, tc.servedModel, tc.swapped, tc.model))}</li>
-        <li>${esc(t.routeSummaryLine(tc.effort, dur, tok, ttft, tps, cachePct))}</li>
-        ${tc.errorMessage ? `<li style="color:var(--accent-red);">${esc(tc.errorMessage)}</li>` : ''}
+      <ul class="rt-steps">
+        <li class="flow">${esc(t.routeFlow(agentName, tc.model, tc.provider || 'unknown'))}</li>
+        ${tc.isPrediction ? `<li class="aside">${esc(t.routePredictionNote)}</li>` : ''}
+        <li class="${tc.swapped ? 'swap' : 'account'}">${esc(t.routeAccountLine(tc.account, tc.servedModel, tc.swapped, tc.model))}</li>
+        <li class="${tc.error ? 'bad' : 'ok'}">${esc(t.routeSummaryLine(tc.effort, dur, tok, ttft, tps, cachePct))}</li>
+        ${tc.errorMessage ? `<li class="bad">${esc(tc.errorMessage)}</li>` : ''}
       </ul>
       ${timingHtml}
     </section>
   `;
 }
 
+function renderContentNameHtml(itemLabel, category) {
+  if ((category === 'files' || category === 'memory') && itemLabel.includes('/')) {
+    const at = itemLabel.lastIndexOf('/');
+    const base = itemLabel.slice(at + 1);
+    const dir = itemLabel.slice(0, at + 1);
+    if (base) {
+      return `<span class="content-name" title="${esc(itemLabel)}"><b>${esc(base)}</b><small>${esc(dir)}</small></span>`;
+    }
+  }
+  return `<span class="content-name" title="${esc(itemLabel)}"><b>${esc(itemLabel)}</b></span>`;
+}
+
 function renderContextCard(t) {
   const tc = state.turnContext;
   if (state.turnContextError) {
-    return `<section class="card"><div class="empty-state">${esc(state.turnContextError)}</div></section>`;
+    return `<section class="card ctx-card"><div class="empty-state">${esc(state.turnContextError)}</div></section>`;
   }
   if (!tc?.context) return '';
   const ctx = tc.context;
@@ -582,17 +629,17 @@ function renderContextCard(t) {
   const legendHtml = ctx.categories
     .filter((c) => c.tokens > 0)
     .map(
-      (c) => `<span class="legend-item"><span class="dot" style="background:${c.color};"></span>${esc(t.categories[c.id] || c.id)} <strong>${fmtTokens(c.tokens)}</strong></span>`
+      (c) => `<span class="legend-item k-${esc(c.id)}"><span class="swatch"></span><span>${esc(t.categories[c.id] || c.id)}</span><span class="legend-val">${fmtTokens(c.tokens)}</span></span>`
     )
     .join('') +
     (ctx.remainingTokens > 0
-      ? `<span class="legend-item"><span class="dot" style="background:#cbd5e1;"></span>${esc(t.remainingLabel)} <strong>${fmtTokens(ctx.remainingTokens)}</strong></span>`
+      ? `<span class="legend-item k-remaining"><span class="swatch free"></span><span>${esc(t.remainingLabel)}</span><span class="legend-val">${fmtTokens(ctx.remainingTokens)}</span></span>`
       : '');
 
   const tabsHtml = ['all', 'system', 'tools', 'skills', 'memory', 'files', 'tool_results', 'conversation']
     .map((cat) => {
       const label = cat === 'all' ? t.filterAll : t.categories[cat] || cat;
-      return `<button type="button" class="cat-tab ${state.contentCategory === cat ? 'active' : ''}" data-cat-tab="${esc(cat)}">${esc(label)}</button>`;
+      return `<button type="button" class="seg-opt ${state.contentCategory === cat ? 'active' : ''}" data-cat-tab="${esc(cat)}">${esc(label)}</button>`;
     })
     .join('');
 
@@ -606,17 +653,17 @@ function renderContextCard(t) {
   const contentsHtml = shownItems.length
     ? shownItems
         .map((it) => {
-          const color = CAT_COLORS[it.category] || '#64748b';
+          const catClass = `k-${esc(it.category || 'tool_results')}`;
           const barW = Math.max(3, ((it.tokens || 0) / maxItemTokens) * 100);
           const itemLabel = displayItemLabel(it, t, { includeCount: false });
           const showCount = it.category !== 'conversation' && it.count > 1;
           return `
-            <button type="button" class="content-row" data-item-id="${esc(it.itemId)}">
-              <span class="dot cat-dot-${esc(it.category)}"></span>
-              <span class="content-title" title="${esc(itemLabel)}">${esc(itemLabel)}</span>
+            <button type="button" class="content-row ${catClass}" data-item-id="${esc(it.itemId)}">
+              <span class="swatch"></span>
+              ${renderContentNameHtml(itemLabel, it.category)}
               <span class="content-count">${showCount ? `×${it.count}` : ''}</span>
               <span class="content-badge">${esc(t.badges[it.badge] || it.badge)}</span>
-              <span class="mini-bar-track"><span class="mini-bar-fill" style="display:block;width:${barW.toFixed(1)}%;background:${color};"></span></span>
+              <span class="mini-bar-track"><span class="mini-bar-fill" style="width:${barW.toFixed(1)}%;"></span></span>
               <span class="content-tokens">${fmtTokens(it.tokens)}</span>
             </button>
           `;
@@ -625,29 +672,29 @@ function renderContextCard(t) {
     : `<div class="empty-state">${esc(t.contentsEmpty)}</div>`;
 
   return `
-    <section class="card">
+    <section class="card ctx-card">
       <div class="card-head">
         <h3 class="card-title">${esc(t.contextTitle)}</h3>
-        <div style="display:flex;align-items:center;gap:6px;">
-          <span class="muted" style="font-size:11.5px;">${esc(agentDisplayName(state.snapshot?.session?.agent || ''))} › ${esc(tc.servedModel || tc.model)}</span>
-          <span class="badge">${esc(ctx.estimated ? t.estimatedTag : t.countedTag)}</span>
+        <div class="ctx-route-wrap">
+          <span class="ctx-route-text">${esc(agentDisplayName(state.snapshot?.session?.agent || ''))} › ${esc(tc.servedModel || tc.model)}</span>
+          <span class="ctx-state ${ctx.estimated ? '' : 'counted'}"><i></i>${esc(ctx.estimated ? t.estimatedTag : t.countedTag)}</span>
         </div>
       </div>
 
-      <div class="ctx-header-grid">
-        <div>
-          <div style="display:flex;align-items:center;gap:6px;margin-bottom:2px;">
-            <span class="muted" style="font-size:11.5px;">${esc(t.usedContext)}</span>
-            <span class="badge health-${esc(ctx.health)}">${esc(healthLabel)}</span>
+      <div class="ctx-top">
+        <div class="ctx-stat">
+          <div class="ctx-k">
+            <span>${esc(t.usedContext)}</span>
+            <span class="ctx-health ${esc(ctx.health)}">${esc(healthLabel)}</span>
           </div>
-          <div class="ctx-big">${fmtTokens(ctx.usedTokens)} <span class="ctx-denom">/ ${fmtTokens(ctx.maxTokens)} token</span></div>
-          <div class="muted" style="font-size:11px;">${esc(t.usedSub(fmtPct(ctx.usedRatio, 0), fmtTokens(ctx.remainingTokens)))}</div>
+          <div class="ctx-big"><b>${fmtTokens(ctx.usedTokens)}</b><span>/ ${fmtTokens(ctx.maxTokens)} token</span></div>
+          <div class="ctx-sub">${esc(t.usedSub(fmtPct(ctx.usedRatio, 0), fmtTokens(ctx.remainingTokens)))}</div>
         </div>
-        <div>
-          <div class="muted" style="font-size:11.5px;margin-bottom:2px;">${esc(t.promptCache)}</div>
-          <div class="ctx-big">${fmtPct(cache.hitRate, 2)} <span class="ctx-denom">${esc(t.hitSuffix)}</span></div>
-          <div class="progress-track"><div class="progress-fill" style="width:${Math.min(100, (cache.hitRate || 0) * 100).toFixed(1)}%"></div></div>
-          <div class="muted" style="font-size:11px;margin-top:3px;">${esc(t.cacheSub(fmtTokens(cache.cacheReadTokens), fmtTokens(cache.newInputTokens)))}</div>
+        <div class="ctx-stat">
+          <div class="ctx-k"><span>${esc(t.promptCache)}</span></div>
+          <div class="ctx-big"><b>${fmtPct(cache.hitRate, 2)}</b><span>${esc(t.hitSuffix)}</span></div>
+          <div class="meter"><div class="meter-fill" style="width:${Math.min(100, (cache.hitRate || 0) * 100).toFixed(1)}%"></div></div>
+          <div class="ctx-sub">${esc(t.cacheSub(fmtTokens(cache.cacheReadTokens), fmtTokens(cache.newInputTokens)))}</div>
         </div>
       </div>
 
@@ -655,27 +702,27 @@ function renderContextCard(t) {
 
       <div class="legend-row">
         <div class="legend-items">${legendHtml}</div>
-        <div style="display:flex;align-items:center;gap:6px;">
+        <div class="legend-actions">
           ${ctx.remainingTokens > 0
             ? `<button type="button" id="btn-toggle-remaining" class="pill-btn ${state.showRemainingInTreemap ? 'active' : ''}">${esc(state.showRemainingInTreemap ? t.showFreeSpace : t.usedOnly)}</button>`
             : ''}
-          <div class="view-toggle">
-            <button type="button" data-ctx-view="treemap" class="${state.contextView === 'treemap' ? 'active' : ''}">${esc(t.viewTreemap)}</button>
-            <button type="button" data-ctx-view="grid" class="${state.contextView === 'grid' ? 'active' : ''}">${esc(t.viewGrid)}</button>
+          <div class="ctx-look" role="group" aria-label="${esc(t.contextTitle)}">
+            <button type="button" data-ctx-view="treemap" class="ctx-look-b ${state.contextView === 'treemap' ? 'active' : ''}" title="${esc(t.viewTreemap)}" aria-label="${esc(t.viewTreemap)}">${ICON_TREEMAP}</button>
+            <button type="button" data-ctx-view="grid" class="ctx-look-b ${state.contextView === 'grid' ? 'active' : ''}" title="${esc(t.viewGrid)}" aria-label="${esc(t.viewGrid)}">${ICON_GRID}</button>
           </div>
         </div>
       </div>
 
-      <div style="margin-top:12px;">
-        <div class="card-head" style="margin-bottom:4px;">
+      <div class="ctx-contents">
+        <div class="ctx-contents-head">
           <h4 class="card-title" style="font-size:12px;">${esc(t.contentsTitle)}</h4>
-          <div class="cat-tabs">${tabsHtml}</div>
+          <div class="segs" role="tablist">${tabsHtml}</div>
         </div>
         <div class="contents-list">${contentsHtml}</div>
-        ${ctx.itemsTruncated > 0 ? `<div class="muted" style="font-size:11px;margin-top:6px;color:var(--accent-amber);">${esc(t.noticeItemsTruncated(ctx.itemsTruncated))}</div>` : ''}
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-top:6px;">
+        ${ctx.itemsTruncated > 0 ? `<div class="notice-line" style="margin-top:6px;">${esc(t.noticeItemsTruncated(ctx.itemsTruncated))}</div>` : ''}
+        <div class="contents-foot">
           ${filteredItems.length > 8
-            ? `<button type="button" id="btn-toggle-contents" class="pill-btn">${esc(state.showAllContents ? t.showTopItems : t.showAllItems(filteredItems.length))}</button>`
+            ? `<button type="button" id="btn-toggle-contents" class="ghost-btn">${esc(state.showAllContents ? t.showTopItems : t.showAllItems(filteredItems.length))}</button>`
             : '<span></span>'}
           <span class="muted" style="font-size:11px;">${esc(t.roundsLabel(ctx.roundCount || 0))}</span>
         </div>
@@ -714,7 +761,7 @@ function renderDrawer(t) {
                   <span>
                     <strong>#${e.index}</strong> · ${esc(e.roleOrTool || e.title)}
                     ${e.meta ? `<span class="muted"> · ${esc(e.meta)}</span>` : ''}
-                    ${e.error ? `<span class="badge err">${esc(t.badgeError)}</span>` : ''}
+                    ${e.error ? `<span class="tag-err">${esc(t.badgeError)}</span>` : ''}
                   </span>
                   <span class="muted">${e.timestampMs ? `${fmtClock(e.timestampMs)} · ` : ''}${fmtTokens(e.tokens)} tok ${isCollapsed ? '▸' : '▾'}</span>
                 </div>
@@ -732,7 +779,7 @@ function renderDrawer(t) {
         last && last.truncated && last.totalBytes
           ? t.drawerLoadMoreChunk(d.detail.entries.length, d.detail.totalEntries, fmtBytes(last.byteEnd || 0), fmtBytes(last.totalBytes))
           : t.drawerLoadMore(d.detail.entries.length, d.detail.totalEntries);
-      bodyHtml += `<button type="button" id="btn-drawer-more" class="pill-btn" style="align-self:center;padding:6px 14px;" ${d.loading ? 'disabled' : ''}>${esc(moreLabel)}</button>`;
+      bodyHtml += `<button type="button" id="btn-drawer-more" class="pill-btn" style="align-self:center;padding:0 14px;height:28px;" ${d.loading ? 'disabled' : ''}>${esc(moreLabel)}</button>`;
     }
   }
 
@@ -743,7 +790,7 @@ function renderDrawer(t) {
       <div class="drawer-panel">
         <div class="drawer-head">
           <div style="min-width:0;">
-            <div style="font-weight:700;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(headerTitle)}</div>
+            <div style="font-weight:600;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(headerTitle)}</div>
             ${d.detail ? `<div class="muted" style="font-size:11px;">${esc(t.categories[d.detail.category] || d.detail.category)} · ${esc(t.drawerEntries(d.detail.totalEntries))} · ${fmtTokens(d.detail.tokens)} tok</div>` : ''}
           </div>
           <button type="button" id="btn-drawer-close" class="pill-btn">${esc(t.drawerClose)}</button>
@@ -759,6 +806,7 @@ function renderDrawer(t) {
 }
 
 function render() {
+  applyTheme();
   const t = tr();
   const lang = currentLang();
   document.documentElement.lang = lang;
@@ -781,7 +829,7 @@ function render() {
     if (state.snapshot.usageLogTruncated) notices.push(t.noticeTruncatedUsageLog);
     if (state.snapshot.turnsDropped > 0) notices.push(t.noticeTurnsDropped(state.snapshot.turnsDropped));
     const noticesHtml = notices.length
-      ? notices.map((n) => `<div class="route-note" style="border-color:color-mix(in srgb,var(--accent-amber) 45%,transparent);color:var(--accent-amber);">${esc(n)}</div>`).join('')
+      ? notices.map((n) => `<div class="notice-line">${esc(n)}</div>`).join('')
       : '';
     mainHtml += `
       <div class="content-wrap">
@@ -791,7 +839,7 @@ function render() {
         ${renderModelTable(t, lang)}
         <div class="main-grid">
           ${renderTurnList(t, lang)}
-          <div style="display:flex;flex-direction:column;gap:10px;min-width:0;">
+          <div class="detail-col">
             ${renderRoutingCard(t, lang)}
             ${renderContextCard(t)}
           </div>
@@ -835,6 +883,12 @@ function bindEvents() {
 
   document.getElementById('btn-refresh')?.addEventListener('click', () => {
     void loadSnapshot({ preserveTurn: true, refreshContext: true });
+  });
+
+  document.getElementById('btn-theme')?.addEventListener('click', () => {
+    const cur = currentThemePref();
+    state.themeOverride = cur === 'auto' ? 'light' : cur === 'light' ? 'dark' : 'auto';
+    render();
   });
 
   document.getElementById('btn-lang')?.addEventListener('click', () => {

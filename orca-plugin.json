@@ -99,6 +99,23 @@
         ]
       },
       {
+        "key": "theme",
+        "title": "Color theme",
+        "description": "Color palette for Session Dashboard. Auto follows Orca's light or dark appearance.",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "light",
+          "dark"
+        ],
+        "enumLabels": [
+          "Auto (follow Orca)",
+          "Light",
+          "Dark"
+        ]
+      },
+      {
         "key": "includePredictions",
         "title": "Include prediction requests",
         "description": "Show background requests such as composer predictions with a badge in the turn list and totals.",

@@ -1,6 +1,6 @@
 // Squarified Treemap layout & HTML renderer for the Context Window card.
 // Places used context items on the left and diagonal-hatched free space on the right,
-// while keeping 1M-token windows legible.
+// while keeping 1M-token windows legible. All colors bind via CSS .k-* classes.
 import { esc, fmtPct, fmtTokens } from './format.js';
 
 function worstAspect(row, sideLength) {
@@ -69,20 +69,9 @@ export function computeSquarified(items, width = 100, height = 100) {
   return out;
 }
 
-const CAT_META = {
-  system: { color: '#764fce', border: '#e4dafc', tint: '#f8f5fe', darkColor: '#c4b0fa', darkBorder: '#473675', darkTint: '#261f3b' },
-  tools: { color: '#2794a8', border: '#cdeaf0', tint: '#f1f9fb', darkColor: '#7fd6e6', darkBorder: '#285966', darkTint: '#172d33' },
-  skills: { color: '#747c89', border: '#dfe2e7', tint: '#f4f5f7', darkColor: '#b6beca', darkBorder: '#3f4550', darkTint: '#25282e' },
-  memory: { color: '#cd8426', border: '#f5e0c0', tint: '#fdf7ee', darkColor: '#f0b86c', darkBorder: '#634720', darkTint: '#332617' },
-  files: { color: '#19916b', border: '#c6ebd9', tint: '#effaf5', darkColor: '#6edbb6', darkBorder: '#255c49', darkTint: '#152e26' },
-  tool_results: { color: '#d56132', border: '#f8d9c8', tint: '#fef5f0', darkColor: '#f5a382', darkBorder: '#693b28', darkTint: '#362119' },
-  conversation: { color: '#416dda', border: '#cdddfd', tint: '#eef3fe', darkColor: '#9ab6fa', darkBorder: '#334e87', darkTint: '#1b2640' },
-  remaining: { color: '#747c89', border: '#e4e4e8', tint: 'transparent', darkColor: '#9898a2', darkBorder: '#2f2f37', darkTint: 'transparent' },
-};
-
 /**
  * Formats an item's display label, localizing conversation rounds and suppressing
- * misleading `×N` call multipliers on conversation rounds.
+ * misleading `xN` call multipliers on conversation rounds.
  */
 export function displayItemLabel(item, t, { includeCount = true } = {}) {
   const roundMatch = /^round:(\d+)$/.exec(String(item?.itemId || ''));
@@ -105,12 +94,11 @@ export function renderTreemapHtml({ context, t, viewMode = 'treemap', showRemain
       .filter((it) => it.tokens > 0)
       .slice(0, 24)
       .map((it) => {
-        const meta = CAT_META[it.category] || CAT_META.tool_results;
+        const catClass = `k-${esc(it.category || 'tool_results')}`;
         const catLabel = t.categories[it.category] || it.category;
         const label = displayItemLabel(it, t, { includeCount: true });
-        const style = `--cat-color:${meta.color};--cat-border:${meta.border};--cat-tint:${meta.tint};--cat-dark-color:${meta.darkColor};--cat-dark-border:${meta.darkBorder};--cat-dark-tint:${meta.darkTint};`;
         return `
-          <button type="button" class="tm-grid-cell tm-cat-${esc(it.category)}" style="${style}" data-item-id="${esc(it.itemId)}" title="${esc(label)} · ${fmtTokens(it.tokens)} (${fmtPct(it.shareOfWindow, 1)})">
+          <button type="button" class="tm-grid-cell ${catClass}" data-item-id="${esc(it.itemId)}" title="${esc(label)} · ${fmtTokens(it.tokens)} (${fmtPct(it.shareOfWindow, 1)})">
             <span class="tm-grid-name">${esc(label)}</span>
             <span class="tm-grid-meta">${fmtTokens(it.tokens)} · ${esc(catLabel)}</span>
           </button>
@@ -119,7 +107,7 @@ export function renderTreemapHtml({ context, t, viewMode = 'treemap', showRemain
       .join('');
     const remCell =
       showRemaining && context.remainingTokens > 0
-        ? `<div class="tm-grid-cell tm-remaining-cell"><span class="tm-grid-name">${esc(t.remainingLabel)}</span><span class="tm-grid-meta">${fmtTokens(context.remainingTokens)} · ${fmtPct(context.remainingTokens / context.maxTokens, 0)}</span></div>`
+        ? `<div class="tm-grid-cell tm-remaining-cell k-remaining"><span class="tm-grid-name">${esc(t.remainingLabel)}</span><span class="tm-grid-meta">${fmtTokens(context.remainingTokens)} · ${fmtPct(context.remainingTokens / context.maxTokens, 0)}</span></div>`
         : '';
     return `<div class="tm-grid">${cells}${remCell}</div>`;
   }
@@ -185,20 +173,20 @@ export function renderTreemapHtml({ context, t, viewMode = 'treemap', showRemain
   const tilesHtml = layout
     .map((n) => {
       const isRem = n.category === 'remaining';
-      const meta = CAT_META[n.category] || CAT_META.tool_results;
       const denom = hasRemaining ? context.maxTokens : usedBasis;
       const pct = fmtPct(n.value / denom, n.value / denom < 0.05 ? 1 : 0);
       const catLabel = t.categories[n.category] || n.category;
-      const showTitle = n.w >= 8 && n.h >= 14;
-      const showSub = n.w >= 10 && n.h >= 22;
+      const isBare = n.w < 7 || n.h < 13;
+      const isLow = !isBare && n.h < 22;
       const tooltip = `${n.title} · ${fmtTokens(n.value)} (${pct}) · ${catLabel}`;
-
-      const style = `left:${n.x.toFixed(3)}%;top:${n.y.toFixed(3)}%;width:${n.w.toFixed(3)}%;height:${n.h.toFixed(3)}%;--cat-color:${meta.color};--cat-border:${meta.border};--cat-tint:${meta.tint};--cat-dark-color:${meta.darkColor};--cat-dark-border:${meta.darkBorder};--cat-dark-tint:${meta.darkTint};`;
+      const sizeClass = isBare ? ' tm-bare' : isLow ? ' tm-low' : '';
+      const catClass = `k-${esc(n.category || 'tool_results')}`;
+      const style = `--x:${n.x.toFixed(3)}%;--y:${n.y.toFixed(3)}%;--w:${n.w.toFixed(3)}%;--h:${n.h.toFixed(3)}%;`;
 
       if (isRem) {
-        return `<div class="tm-tile tm-remaining" style="${style}" title="${esc(tooltip)}">
-          ${showTitle ? `<span class="tm-title">${esc(n.title)}</span>` : ''}
-          ${showSub ? `<span class="tm-sub">${fmtTokens(n.value)} · ${pct}</span>` : ''}
+        return `<div class="tm-tile tm-remaining ${catClass}${sizeClass}" style="${style}" title="${esc(tooltip)}">
+          <span class="tm-title">${esc(n.title)}</span>
+          <span class="tm-sub">${fmtTokens(n.value)} · ${pct}</span>
         </div>`;
       }
       const attrs = n.clickable
@@ -206,9 +194,9 @@ export function renderTreemapHtml({ context, t, viewMode = 'treemap', showRemain
         : n.isOther
           ? `data-filter-cat="${esc(n.filterCat)}"`
           : '';
-      return `<button type="button" class="tm-tile tm-cat-${esc(n.category)}" style="${style}" ${attrs} title="${esc(tooltip)}">
-        ${showTitle ? `<span class="tm-title">${esc(n.title)}</span>` : ''}
-        ${showSub ? `<span class="tm-sub">${fmtTokens(n.value)} · ${esc(catLabel)}</span>` : ''}
+      return `<button type="button" class="tm-tile ${catClass}${sizeClass}" style="${style}" ${attrs} title="${esc(tooltip)}">
+        <span class="tm-title">${esc(n.title)}</span>
+        <span class="tm-sub">${fmtTokens(n.value)} · ${esc(catLabel)}</span>
       </button>`;
     })
     .join('');

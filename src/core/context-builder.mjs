@@ -4,13 +4,13 @@ import { getContextWindowLimit } from './pricing.mjs';
 import { estimateTextTokens, healthStatusForRatio, totalPromptTokens } from './tokens.mjs';
 
 export const CONTEXT_CATEGORIES = [
-  { id: 'system', color: '#764fce', tint: '#f8f5fe', darkTint: '#261f3b' },
-  { id: 'tools', color: '#2794a8', tint: '#f1f9fb', darkTint: '#172d33' },
-  { id: 'skills', color: '#747c89', tint: '#f4f5f7', darkTint: '#25282e' },
-  { id: 'memory', color: '#cd8426', tint: '#fdf7ee', darkTint: '#332617' },
-  { id: 'files', color: '#19916b', tint: '#effaf5', darkTint: '#152e26' },
-  { id: 'tool_results', color: '#d56132', tint: '#fef5f0', darkTint: '#362119' },
-  { id: 'conversation', color: '#416dda', tint: '#eef3fe', darkTint: '#1b2640' },
+  { id: 'system', color: '#7c3aed', darkColor: '#a78bfa', tint: '#f3effd', darkTint: '#2f2b3d' },
+  { id: 'tools', color: '#0891b2', darkColor: '#22d3ee', tint: '#e8f5f9', darkTint: '#23363b' },
+  { id: 'skills', color: '#64748b', darkColor: '#94a3b8', tint: '#f0f2f5', darkTint: '#2f3237' },
+  { id: 'memory', color: '#d97706', darkColor: '#fbbf24', tint: '#fcf2e8', darkTint: '#3a3428' },
+  { id: 'files', color: '#059669', darkColor: '#34d399', tint: '#e6f5f0', darkTint: '#253632' },
+  { id: 'tool_results', color: '#ea580c', darkColor: '#fdba74', tint: '#fdefe8', darkTint: '#3b302a' },
+  { id: 'conversation', color: '#2563eb', darkColor: '#60a5fa', tint: '#eaeffd', darkTint: '#29303d' },
 ];
 
 const CATEGORY_ORDER = new Map(CONTEXT_CATEGORIES.map((c, idx) => [c.id, idx]));
@@ -223,6 +223,7 @@ export function buildTurnContext(parsed, turn, { catalog = null } = {}) {
   const categories = CONTEXT_CATEGORIES.map((c) => ({
     id: c.id,
     color: c.color,
+    darkColor: c.darkColor,
     tint: c.tint,
     darkTint: c.darkTint,
     tokens: catTotals[c.id] ?? 0,
