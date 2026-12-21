@@ -12,6 +12,12 @@ import {
   summarizeEntryFirstLine,
 } from '../view/drawer-helpers.js';
 import { extractRoundNumber, sortContextItemsForTab } from '../view/treemap.js';
+import {
+  LOADING_STAGE_DELAYS_MS,
+  renderDrawerLoaderHtml,
+  renderInitialLoaderHtml,
+  resolveLoadingStageText,
+} from '../view/loader.js';
 
 test('countLines and summarizeEntryFirstLine handle empty, trailing newlines, whitespace, and long lines', () => {
   assert.equal(countLines(''), 0);
@@ -113,4 +119,36 @@ test('extractRoundNumber and sortContextItemsForTab order conversation rounds ne
   const allItems = sortContextItemsForTab(items, 'all');
   assert.deepEqual(allItems.map((i) => i.itemId), originalIds);
   assert.deepEqual(items.map((i) => i.itemId), originalIds);
+});
+
+test('loader renders all 7 categories, remaining tile, staged text, drawer skeletons, and escapes XSS', () => {
+  assert.deepEqual(LOADING_STAGE_DELAYS_MS, [0, 900, 2100, 3600]);
+
+  const fakeT = {
+    loading: 'Loading <script>alert(1)</script>',
+    drawerLoading: 'Fetching <img src=x>',
+    loadingStages: ['Stage 0', 'Stage 1', '<b>Stage 2</b>'],
+  };
+
+  assert.equal(resolveLoadingStageText(fakeT, -5), 'Stage 0');
+  assert.equal(resolveLoadingStageText(fakeT, 99), '<b>Stage 2</b>');
+
+  const initHtml = renderInitialLoaderHtml(fakeT, 2);
+  assert.ok(initHtml.includes('role="status"') && initHtml.includes('aria-live="polite"'));
+  assert.ok(initHtml.includes('id="loader-stage-text"'));
+  assert.ok(!initHtml.includes('<script>'));
+  assert.ok(!initHtml.includes('<b>Stage 2</b>'));
+  assert.ok(initHtml.includes('&lt;b&gt;Stage 2&lt;/b&gt;'));
+  for (const cls of ['k-system', 'k-tools', 'k-skills', 'k-memory', 'k-files', 'k-tool_results', 'k-conversation', 'k-remaining']) {
+    assert.ok(initHtml.includes(cls), `expected ${cls} in initial loader`);
+  }
+  assert.equal(/magpie/i.test(initHtml), false);
+  assert.equal(initHtml.includes('--orca-'), false);
+
+  const drawerHtml = renderDrawerLoaderHtml(fakeT);
+  assert.ok(drawerHtml.includes('role="status"') && drawerHtml.includes('drawer-skel-card'));
+  assert.ok(!drawerHtml.includes('<img src=x>'));
+  assert.ok(drawerHtml.includes('&lt;img src=x&gt;'));
+  assert.equal(/magpie/i.test(drawerHtml), false);
+  assert.equal(drawerHtml.includes('--orca-'), false);
 });

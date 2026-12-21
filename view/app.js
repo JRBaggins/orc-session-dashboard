@@ -21,6 +21,12 @@ import {
   fmtTps,
 } from './format.js';
 import { resolveLang, STRINGS } from './i18n.js';
+import {
+  LOADING_STAGE_DELAYS_MS,
+  renderDrawerLoaderHtml,
+  renderInitialLoaderHtml,
+  resolveLoadingStageText,
+} from './loader.js';
 import { displayItemLabel, renderTreemapHtml, sortContextItemsForTab } from './treemap.js';
 
 const api = window.orca;
@@ -44,6 +50,8 @@ const ICON_THEME_LIGHT =
   '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 const ICON_THEME_DARK =
   '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12.7 9.9A5 5 0 0 1 6.1 3.3a5.5 5.5 0 1 0 6.6 6.6Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>';
+const ICON_REFRESH =
+  '<svg class="refresh-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.35-3.5M13.2 2.5v2.6h-2.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 const state = {
   langOverride: null, // 'zh-CN' | 'en' | null (auto)
@@ -64,6 +72,11 @@ const state = {
   turnContext: null,
   turnContextError: null,
   loading: false,
+  refreshing: false,
+  switchingSession: false,
+  loadingStageIdx: 0,
+  loadingStageTimers: [],
+  snapshotReqSeq: 0,
   error: null,
   pollTimer: null,
   turnReqSeq: 0,
@@ -162,16 +175,72 @@ function invalidateSelectionRequests({ close = true } = {}) {
   }
 }
 
-async function loadSnapshot({ preserveTurn = true, refreshContext = false } = {}) {
-  if (state.loading) return;
+function clearLoadingStageTimers() {
+  if (state.loadingStageTimers.length > 0) {
+    for (const id of state.loadingStageTimers) clearTimeout(id);
+    state.loadingStageTimers = [];
+  }
+}
+
+function syncLoadingStageTicker() {
+  if (state.snapshot || state.error) {
+    clearLoadingStageTimers();
+    state.loadingStageIdx = 0;
+    return;
+  }
+  if (state.loadingStageTimers.length > 0) return;
+  for (let i = 1; i < LOADING_STAGE_DELAYS_MS.length; i++) {
+    const stageIdx = i;
+    const timer = setTimeout(() => {
+      if (state.snapshot || state.error) return;
+      state.loadingStageIdx = stageIdx;
+      const el = document.getElementById('loader-stage-text');
+      if (el) el.textContent = resolveLoadingStageText(tr(), stageIdx);
+    }, LOADING_STAGE_DELAYS_MS[stageIdx]);
+    state.loadingStageTimers.push(timer);
+  }
+}
+
+function applyTransientLoadingUi() {
+  const bar = document.getElementById('topbar-progress');
+  if (bar) bar.classList.toggle('active', state.refreshing);
+  const chip = document.getElementById('chip-switching');
+  if (chip) chip.hidden = !state.switchingSession;
+  const btn = document.getElementById('btn-refresh');
+  if (btn) btn.classList.toggle('is-spinning', state.refreshing);
+  const wrap = appEl.querySelector('.content-wrap');
+  if (wrap) wrap.classList.toggle('is-switching', state.switchingSession);
+}
+
+async function loadSnapshot({
+  preserveTurn = true,
+  refreshContext = false,
+  showProgress = false,
+  switching = false,
+  force = false,
+} = {}) {
+  if (state.loading && !force) return;
+  const seq = ++state.snapshotReqSeq;
+  if (force) state.turnReqSeq += 1;
   state.loading = true;
+  state.refreshing = Boolean(showProgress);
+  state.switchingSession = Boolean(switching);
+  if (!state.snapshot) {
+    render();
+  } else if (showProgress || switching) {
+    applyTransientLoadingUi();
+  }
+
   try {
     const input = {};
     if (state.selectedSessionId) input.sessionId = state.selectedSessionId;
     if (typeof state.includePredictions === 'boolean') input.includePredictions = state.includePredictions;
     const snap = await callWorker('dashboard.snapshot', input);
+    if (seq !== state.snapshotReqSeq) return;
     state.snapshot = snap;
     state.error = null;
+    clearLoadingStageTimers();
+    state.loadingStageIdx = 0;
 
     if (snap?.selectedSessionId) {
       const changedSession = state.selectedSessionId !== snap.selectedSessionId;
@@ -183,7 +252,8 @@ async function loadSnapshot({ preserveTurn = true, refreshContext = false } = {}
         state.selectedTurnId = turns.length > 0 ? turns[turns.length - 1].turnId : null;
       }
       if (state.selectedTurnId && (!state.turnContext || state.turnContext.turnId !== state.selectedTurnId || refreshContext || changedSession)) {
-        await loadTurnContext(state.selectedSessionId, state.selectedTurnId, { silent: true });
+        await loadTurnContext(state.selectedSessionId, state.selectedTurnId, { silent: true, snapshotSeq: seq });
+        if (seq !== state.snapshotReqSeq) return;
       }
     } else {
       invalidateSelectionRequests({ close: true });
@@ -191,20 +261,36 @@ async function loadSnapshot({ preserveTurn = true, refreshContext = false } = {}
       state.turnContext = null;
     }
   } catch (err) {
+    if (seq !== state.snapshotReqSeq) return;
     state.error = `${err?.code ?? 'error'}: ${err?.message ?? err}`;
+    clearLoadingStageTimers();
+    state.loadingStageIdx = 0;
   } finally {
-    state.loading = false;
-    schedulePoll();
-    render();
+    if (seq === state.snapshotReqSeq) {
+      state.loading = false;
+      state.refreshing = false;
+      state.switchingSession = false;
+      if (state.snapshot || state.error) {
+        clearLoadingStageTimers();
+        state.loadingStageIdx = 0;
+      }
+      schedulePoll();
+      render();
+    }
   }
 }
 
-async function loadTurnContext(sessionId, turnId, { silent = false } = {}) {
+async function loadTurnContext(sessionId, turnId, { silent = false, snapshotSeq = null } = {}) {
   if (!sessionId || !turnId) return;
   const seq = ++state.turnReqSeq;
   try {
     const res = await callWorker('dashboard.turnContext', { sessionId, turnId });
-    if (seq !== state.turnReqSeq || state.selectedSessionId !== sessionId || state.selectedTurnId !== turnId) {
+    if (
+      seq !== state.turnReqSeq ||
+      (snapshotSeq !== null && snapshotSeq !== state.snapshotReqSeq) ||
+      state.selectedSessionId !== sessionId ||
+      state.selectedTurnId !== turnId
+    ) {
       return;
     }
     if (res?.error) {
@@ -215,7 +301,12 @@ async function loadTurnContext(sessionId, turnId, { silent = false } = {}) {
       state.turnContextError = null;
     }
   } catch (err) {
-    if (seq !== state.turnReqSeq || state.selectedSessionId !== sessionId || state.selectedTurnId !== turnId) {
+    if (
+      seq !== state.turnReqSeq ||
+      (snapshotSeq !== null && snapshotSeq !== state.snapshotReqSeq) ||
+      state.selectedSessionId !== sessionId ||
+      state.selectedTurnId !== turnId
+    ) {
       return;
     }
     state.turnContextError = `${err?.code ?? 'error'}: ${err?.message ?? err}`;
@@ -386,7 +477,7 @@ function renderTopbar(t) {
     optionsHtml += `<optgroup label="${esc(t.otherGroup)}">${otherSessions.map(renderOpt).join('')}</optgroup>`;
   }
   if (!optionsHtml) {
-    optionsHtml = `<option value="">${esc(t.noSession)}</option>`;
+    optionsHtml = `<option value="">${esc(!snap && !state.error ? t.loading : t.noSession)}</option>`;
   }
 
   const predActive = typeof state.includePredictions === 'boolean'
@@ -401,11 +492,13 @@ function renderTopbar(t) {
     <header class="topbar">
       <select id="session-select" class="session-select" aria-label="Session">${optionsHtml}</select>
       ${isLive ? `<span class="chip-live">${esc(t.live)}</span>` : ''}
+      <span id="chip-switching" class="chip-switching"${state.switchingSession ? '' : ' hidden'}>${esc(t.switchingSession)}</span>
       <button type="button" id="btn-pred" class="pill-btn ${predActive ? 'active' : ''}">${esc(predActive ? t.includePredictions : t.chatOnly)}</button>
-      <button type="button" id="btn-refresh" class="pill-btn">${esc(t.refresh)}</button>
+      <button type="button" id="btn-refresh" class="pill-btn${state.refreshing ? ' is-spinning' : ''}">${ICON_REFRESH}<span>${esc(t.refresh)}</span></button>
       <button type="button" id="btn-export" class="pill-btn">${esc(t.exportJson)}</button>
       <button type="button" id="btn-theme" class="pill-btn icon-btn" title="${esc(themeLabel)}" aria-label="${esc(themeLabel)}">${themeIcon}</button>
       <button type="button" id="btn-lang" class="pill-btn">${esc(t.langSwitch)}</button>
+      <div id="topbar-progress" class="topbar-progress${state.refreshing ? ' active' : ''}" aria-hidden="true"></div>
     </header>
   `;
 }
@@ -857,6 +950,7 @@ function activeCollapsedSet() {
 }
 
 function getDrawerToggleAllLabel(t) {
+  if (!state.drawer.detail) return t.drawerExpandAll;
   const list = state.drawer.matchedEntries || [];
   const collapsedSet = activeCollapsedSet();
   const anyCollapsed = list.some((e) => collapsedSet.has(e.index));
@@ -1038,7 +1132,7 @@ function renderDrawerStateMessage() {
   const host = drawerRootEl.querySelector('#drawer-entries-host');
   if (!host) return;
   if (d.loading && !d.detail) {
-    host.innerHTML = `<div class="empty-state">${esc(t.drawerLoading)}</div>`;
+    host.innerHTML = renderDrawerLoaderHtml(t);
   } else if (d.error) {
     host.innerHTML = `<div class="notice-err">${esc(d.error)}</div>`;
   }
@@ -1321,11 +1415,11 @@ function render() {
   if (state.error) {
     mainHtml += `<div class="notice-err">${esc(state.error)}</div>`;
   }
-  if (!state.snapshot) {
-    mainHtml += `<div class="empty-state">${esc(t.loading)}</div>`;
-  } else if (!state.snapshot.session) {
+  if (!state.snapshot && !state.error) {
+    mainHtml += renderInitialLoaderHtml(t, state.loadingStageIdx);
+  } else if (state.snapshot && !state.snapshot.session) {
     mainHtml += `<div class="empty-state"><h3>${esc(t.noSession)}</h3><p>${esc(t.noSessionHint)}</p></div>`;
-  } else {
+  } else if (state.snapshot) {
     const notices = [];
     if (state.snapshot.transcriptTruncated) notices.push(t.noticeTruncatedTranscript);
     if (state.snapshot.usageLogTruncated) notices.push(t.noticeTruncatedUsageLog);
@@ -1334,7 +1428,7 @@ function render() {
       ? notices.map((n) => `<div class="notice-line">${esc(n)}</div>`).join('')
       : '';
     mainHtml += `
-      <div class="content-wrap">
+      <div class="content-wrap${state.switchingSession ? ' is-switching' : ''}">
         ${noticesHtml}
         ${renderKpis(t, lang)}
         ${renderErrorsBanner(t)}
@@ -1351,6 +1445,7 @@ function render() {
   }
 
   appEl.innerHTML = renderTopbar(t) + mainHtml;
+  syncLoadingStageTicker();
   bindEvents();
 
   if (activeId) {
@@ -1372,7 +1467,7 @@ function bindEvents() {
     state.turnContext = null;
     state.contentCategory = 'all';
     state.showAllContents = false;
-    void loadSnapshot({ preserveTurn: false, refreshContext: true });
+    void loadSnapshot({ preserveTurn: false, refreshContext: true, showProgress: true, switching: true, force: true });
   });
 
   document.getElementById('btn-pred')?.addEventListener('click', () => {
@@ -1380,11 +1475,11 @@ function bindEvents() {
       ? state.includePredictions
       : state.snapshot?.settings?.includePredictions !== false;
     state.includePredictions = !cur;
-    void loadSnapshot({ preserveTurn: true, refreshContext: true });
+    void loadSnapshot({ preserveTurn: true, refreshContext: true, showProgress: true, force: true });
   });
 
   document.getElementById('btn-refresh')?.addEventListener('click', () => {
-    void loadSnapshot({ preserveTurn: true, refreshContext: true });
+    void loadSnapshot({ preserveTurn: true, refreshContext: true, showProgress: true, force: true });
   });
 
   document.getElementById('btn-theme')?.addEventListener('click', () => {
