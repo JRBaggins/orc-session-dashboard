@@ -5,7 +5,7 @@ import { esc } from './format.js';
 export const DRAWER_BATCH_SIZE = 20;
 export const SINGLE_ENTRY_AUTO_FULL_LINES = 200;
 export const SINGLE_ENTRY_AUTO_FULL_CHARS = 32_000;
-export const PREVIEW_MAX_LINES = 40;
+export const PREVIEW_MAX_LINES = 24;
 export const PREVIEW_MAX_CHARS = 4_000;
 export const MAX_HIGHLIGHTS_PER_ENTRY = 200;
 
@@ -111,13 +111,15 @@ function findPreviewEnd(raw, maxLines, maxChars) {
 }
 
 function findWindowAroundMatch(raw, firstIdx, matchLen, maxLines, maxChars) {
+  const maxPreLines = Math.max(4, Math.floor(maxLines / 3));
+  const maxPostLines = Math.max(8, maxLines - maxPreLines);
   const preChars = Math.min(600, Math.floor(maxChars * 0.25));
   let start = Math.max(0, firstIdx - preChars);
   let preLines = 0;
   for (let i = firstIdx - 1; i >= start; i--) {
     if (raw.charCodeAt(i) === 10) {
       preLines += 1;
-      if (preLines > 10) {
+      if (preLines > maxPreLines) {
         start = i + 1;
         break;
       }
@@ -138,7 +140,7 @@ function findWindowAroundMatch(raw, firstIdx, matchLen, maxLines, maxChars) {
   for (let i = minEnd; i < hardEnd; i++) {
     if (raw.charCodeAt(i) === 10) {
       postLines += 1;
-      if (postLines >= Math.max(15, maxLines - 10)) {
+      if (postLines >= maxPostLines) {
         end = i;
         break;
       }

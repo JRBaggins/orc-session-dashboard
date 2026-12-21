@@ -21,7 +21,7 @@ import {
   fmtTps,
 } from './format.js';
 import { resolveLang, STRINGS } from './i18n.js';
-import { displayItemLabel, renderTreemapHtml } from './treemap.js';
+import { displayItemLabel, renderTreemapHtml, sortContextItemsForTab } from './treemap.js';
 
 const api = window.orca;
 const appEl = document.getElementById('app');
@@ -754,10 +754,7 @@ function renderContextCard(t) {
     })
     .join('');
 
-  const filteredItems =
-    state.contentCategory === 'all'
-      ? ctx.items
-      : ctx.items.filter((it) => it.category === state.contentCategory);
+  const filteredItems = sortContextItemsForTab(ctx.items, state.contentCategory);
   const maxItemTokens = Math.max(1, ...filteredItems.map((it) => it.tokens || 0));
   const shownItems = state.showAllContents ? filteredItems : filteredItems.slice(0, 8);
 

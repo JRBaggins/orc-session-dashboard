@@ -11,6 +11,7 @@ import {
   highlightEscapedHtml,
   summarizeEntryFirstLine,
 } from '../view/drawer-helpers.js';
+import { extractRoundNumber, sortContextItemsForTab } from '../view/treemap.js';
 
 test('countLines and summarizeEntryFirstLine handle empty, trailing newlines, whitespace, and long lines', () => {
   assert.equal(countLines(''), 0);
@@ -28,6 +29,7 @@ test('countLines and summarizeEntryFirstLine handle empty, trailing newlines, wh
 
 test('computeEntrySlice handles auto-full single entry, soft folding on long multi-entry, and search-hit windowing', () => {
   assert.equal(DRAWER_BATCH_SIZE, 20);
+  assert.equal(PREVIEW_MAX_LINES, 24);
 
   const shortText = 'line\n'.repeat(10);
   const sShort = computeEntrySlice(shortText, { expandedFull: false, singleEntry: false });
@@ -42,7 +44,7 @@ test('computeEntrySlice handles auto-full single entry, soft folding on long mul
   const longMulti = Array.from({ length: 120 }, (_, i) => `row-${i}`).join('\n');
   const sFolded = computeEntrySlice(longMulti, { expandedFull: false, singleEntry: false });
   assert.equal(sFolded.isFolded, true);
-  assert.equal(sFolded.shownLines, PREVIEW_MAX_LINES);
+  assert.equal(sFolded.shownLines, 24);
   assert.equal(sFolded.totalLines, 120);
   assert.ok(sFolded.text.length <= PREVIEW_MAX_CHARS);
 
@@ -86,4 +88,29 @@ test('filterDrawerEntries matches content, title, roleOrTool, and meta case-inse
   assert.deepEqual(filterDrawerEntries(entries, 'run_command').map((e) => e.index), [2]);
   assert.deepEqual(filterDrawerEntries(entries, 'SUCCEEDED').map((e) => e.index), [2]);
   assert.equal(filterDrawerEntries(entries, 'missing').length, 0);
+});
+
+test('extractRoundNumber and sortContextItemsForTab order conversation rounds newest-first with Round 1 last', () => {
+  assert.equal(extractRoundNumber({ itemId: 'round:12' }), 12);
+  assert.equal(extractRoundNumber({ itemId: 'toolres:run_command' }), null);
+
+  const items = [
+    { itemId: 'toolres:run_command', category: 'tool_results', tokens: 12000 },
+    { itemId: 'round:3', category: 'conversation', tokens: 5000 },
+    { itemId: 'round:1', category: 'conversation', tokens: 9000 },
+    { itemId: 'conv:summary', category: 'conversation', tokens: 2000 },
+    { itemId: 'round:5', category: 'conversation', tokens: 1000 },
+    { itemId: 'round:2', category: 'conversation', tokens: 4000 },
+  ];
+  const originalIds = items.map((i) => i.itemId);
+
+  const convSorted = sortContextItemsForTab(items, 'conversation');
+  assert.deepEqual(
+    convSorted.map((i) => i.itemId),
+    ['round:5', 'round:3', 'round:2', 'round:1', 'conv:summary']
+  );
+
+  const allItems = sortContextItemsForTab(items, 'all');
+  assert.deepEqual(allItems.map((i) => i.itemId), originalIds);
+  assert.deepEqual(items.map((i) => i.itemId), originalIds);
 });

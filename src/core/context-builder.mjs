@@ -218,7 +218,15 @@ export function buildTurnContext(parsed, turn, { catalog = null } = {}) {
       shareOfWindow: maxTokens > 0 ? g.tokens / maxTokens : 0,
       preview: g.preview,
     }))
-    .sort((a, b) => b.tokens - a.tokens || (CATEGORY_ORDER.get(a.category) ?? 99) - (CATEGORY_ORDER.get(b.category) ?? 99));
+    .sort((a, b) => {
+      if (b.tokens !== a.tokens) return b.tokens - a.tokens;
+      if (a.category === 'conversation' && b.category === 'conversation') {
+        const ra = /^round:(\d+)$/.exec(String(a.itemId || ''));
+        const rb = /^round:(\d+)$/.exec(String(b.itemId || ''));
+        if (ra && rb && Number(ra[1]) !== Number(rb[1])) return Number(rb[1]) - Number(ra[1]);
+      }
+      return (CATEGORY_ORDER.get(a.category) ?? 99) - (CATEGORY_ORDER.get(b.category) ?? 99);
+    });
 
   const categories = CONTEXT_CATEGORIES.map((c) => ({
     id: c.id,

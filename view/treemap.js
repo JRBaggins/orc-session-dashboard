@@ -70,13 +70,42 @@ export function computeSquarified(items, width = 100, height = 100) {
 }
 
 /**
+ * Extracts numeric round index from a conversation item's `itemId` (`round:<n>`).
+ */
+export function extractRoundNumber(item) {
+  const m = /^round:(\d+)$/.exec(String(item?.itemId || ''));
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Filters context items for a tab and orders conversation rounds newest-first
+ * so Round 1 appears at the bottom. Never mutates the input array.
+ */
+export function sortContextItemsForTab(items, category = 'all') {
+  const list = Array.isArray(items) ? items : [];
+  if (category === 'all') return list;
+  const filtered = list.filter((it) => it.category === category);
+  if (category === 'conversation') {
+    return [...filtered].sort((a, b) => {
+      const ra = extractRoundNumber(a);
+      const rb = extractRoundNumber(b);
+      if (ra !== null && rb !== null && ra !== rb) return rb - ra;
+      if (ra !== null && rb === null) return -1;
+      if (ra === null && rb !== null) return 1;
+      return (b.tokens || 0) - (a.tokens || 0);
+    });
+  }
+  return filtered;
+}
+
+/**
  * Formats an item's display label, localizing conversation rounds and suppressing
  * misleading `xN` call multipliers on conversation rounds.
  */
 export function displayItemLabel(item, t, { includeCount = true } = {}) {
-  const roundMatch = /^round:(\d+)$/.exec(String(item?.itemId || ''));
-  if (roundMatch) {
-    return typeof t.roundTitle === 'function' ? t.roundTitle(Number(roundMatch[1])) : `Round ${roundMatch[1]}`;
+  const roundNum = extractRoundNumber(item);
+  if (roundNum !== null) {
+    return typeof t.roundTitle === 'function' ? t.roundTitle(roundNum) : `Round ${roundNum}`;
   }
   const base = String(item?.title || '');
   if (includeCount && item?.category !== 'conversation' && Number(item?.count) > 1) {
