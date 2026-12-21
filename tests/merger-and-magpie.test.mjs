@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { formatModelDisplayName, formatSubscriptionLabel } from '../src/core/model-labels.mjs';
 import { buildMergedSession } from '../src/core/merger.mjs';
 import { parseCsvRows } from '../src/node/magpie-reader.mjs';
+import { parseOrcaAccountsJson } from '../src/node/orca-accounts.mjs';
 
 test('parses RFC-4180 CSV with quoted commas and escaped quotes', () => {
   const csv = [
@@ -111,7 +113,7 @@ test('merges Magpie rows, account labels, prediction rows, and errors with trans
   assert.equal(withoutPred.hiddenPredictionsCount, 1);
 });
 
-test('uses Claude cost-state, preserves null for unpriced models, and avoids stamping historical turns with activeAccounts', () => {
+test('uses Claude cost-state, preserves null for unpriced models, resolves signed-in accounts, and falls back to default when absent', () => {
   const claudeParsed = {
     agentKind: 'claude',
     modelProvider: 'anthropic',
@@ -135,7 +137,9 @@ test('uses Claude cost-state, preserves null for unpriced models, and avoids sta
   assert.equal(withClaudeState.kpis.costSource, 'claude-cost-state');
   assert.equal(withClaudeState.kpis.totalTokens, 1500);
   assert.equal(withClaudeState.kpis.cacheWriteTokens, 300);
-  assert.equal(withClaudeState.turns[0].accountSource, 'default');
+  assert.equal(withClaudeState.turns[0].account, 'live-user@example.com');
+  assert.equal(withClaudeState.turns[0].accountSub, 'Claude · Max');
+  assert.equal(withClaudeState.turns[0].accountSource, 'gateway-account');
   assert.equal(withClaudeState.activeAccountHint, 'live-user@example.com (Max)');
 
   const unpricedParsed = {
@@ -155,11 +159,150 @@ test('uses Claude cost-state, preserves null for unpriced models, and avoids sta
   };
   const unpricedMerged = buildMergedSession({
     parsed: unpricedParsed,
-    activeAccounts: { codex: { user: 'current@example.com', plan: 'Pro', active: true } },
+    activeAccounts: {},
+    orcaAccounts: null,
   });
   assert.equal(unpricedMerged.kpis.costUsd, null);
   assert.equal(unpricedMerged.kpis.costSource, 'unknown');
   assert.equal(unpricedMerged.kpis.unpricedCount, 1);
   assert.equal(unpricedMerged.models[0].costUsd, null);
   assert.equal(unpricedMerged.turns[0].account, "Codex's own sign-in");
+  assert.equal(unpricedMerged.turns[0].accountSource, 'default');
+});
+
+test('formats friendly model display names, subscription labels, and parses Orca account JSON', () => {
+  assert.equal(formatModelDisplayName('gemini-pro-orchestrator-neon'), 'gemini-Neon(Orchestrator)');
+  assert.equal(formatModelDisplayName('gemini-pro-orchestrator-carbon'), 'gemini-Carbon(Orchestrator)');
+  assert.equal(formatModelDisplayName('gemini-pro-orchestrator'), 'gemini-Carbon(Orchestrator)');
+  assert.equal(formatModelDisplayName('gemini-pro-orchestrator-helium'), 'gemini-Helium(Orchestrator)');
+  assert.equal(formatModelDisplayName('gemini-pro-orchestrator-hydrogen'), 'gemini-Hydrogen(Orchestrator)');
+  assert.equal(formatModelDisplayName('gemini-flash-worker-agy'), 'gemini-Flash(Worker)');
+  assert.equal(formatModelDisplayName('google/gemini-pro-orchestrator-argon'), 'gemini-Argon(Orchestrator)');
+  assert.equal(
+    formatModelDisplayName('vendor/foo', { catalog: { byBare: { foo: { displayName: 'Friendly Foo' } } } }),
+    'Friendly Foo'
+  );
+  assert.equal(formatModelDisplayName('gpt-6.3-astra'), 'gpt-6.3-astra');
+  assert.equal(formatModelDisplayName('claude-opus-5-5'), 'claude-opus-5-5');
+
+  assert.equal(formatSubscriptionLabel('agy', '', 'consumer'), 'Antigravity');
+  assert.equal(formatSubscriptionLabel('agy', '', 'workspace'), 'Antigravity · Workspace');
+  assert.equal(formatSubscriptionLabel('codex', 'prolite'), 'Codex · Pro Lite');
+  assert.equal(formatSubscriptionLabel('claude', 'claude_max'), 'Claude · Max');
+
+  const parsedAccounts = parseOrcaAccountsJson({
+    result: {
+      antigravity: {
+        accounts: [{ id: 'agy-acc-1', email: 'alex@example.com', authMethod: 'consumer' }],
+        activeAccountId: 'agy-acc-1',
+        currentAccount: { email: 'fallback@example.com', authMethod: 'consumer' },
+      },
+      codex: {
+        accounts: [],
+        activeAccountId: null,
+        systemDefault: { email: 'alex-codex@example.com', workspaceLabel: '' },
+      },
+      claude: {
+        accounts: [{ id: 'cl-1', email: 'alex-claude@example.com', label: 'Work' }],
+        activeAccountId: 'cl-1',
+      },
+    },
+  });
+  assert.equal(parsedAccounts.byAgent.agy.email, 'alex@example.com');
+  assert.equal(parsedAccounts.byAgent.codex.email, 'alex-codex@example.com');
+  assert.equal(parsedAccounts.byAgent.claude.email, 'alex-claude@example.com');
+  assert.equal(parsedAccounts.byAccountId['agy-acc-1'].email, 'alex@example.com');
+  assert.equal(parsedAccounts.byAccountId['cl-1'].label, 'Work');
+});
+
+test('attributes mixed-subscription sessions accurately and isolates custom providers', () => {
+  const parsed = {
+    agentKind: 'agy',
+    modelProvider: 'google',
+    turns: [
+      {
+        turnId: 'agy-1',
+        eventCursor: 0,
+        timestampMs: Date.parse('2026-12-20T02:00:00Z'),
+        model: 'gemini-pro-orchestrator-neon',
+        usage: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0, reasoning: 0 },
+        error: false,
+      },
+    ],
+    contextEvents: [],
+    shapes: {},
+  };
+
+  const magpieRows = [
+    {
+      route_id: 'cx-row',
+      time: '2026-12-20T02:01:00Z',
+      agent: 'codex',
+      provider: 'codex',
+      provider_account: 'alex@example.com',
+      requested_model: 'gpt-6.3-astra',
+      served_model: 'gpt-6.3-astra',
+      input_tokens: '500',
+      output_tokens: '50',
+      status: '200',
+      error: false,
+    },
+    {
+      route_id: 'ext-row',
+      time: '2026-12-20T02:02:00Z',
+      agent: 'codex',
+      provider: 'opencrab-2',
+      requested_model: 'GLM-5.2',
+      served_model: 'GLM-5.2',
+      input_tokens: '300',
+      output_tokens: '30',
+      status: '200',
+      error: false,
+    },
+  ];
+
+  const orcaAccounts = {
+    byAgent: {
+      agy: { email: 'alex@example.com', authMethod: 'consumer', accounts: [] },
+      codex: { email: 'alex@example.com', accounts: [] },
+    },
+    byAccountId: {},
+  };
+  const activeAccounts = {
+    codex: { user: 'alex@example.com', plan: 'prolite', active: true },
+    _all: [{ agent: 'codex', user: 'alex@example.com', plan: 'prolite', active: true }],
+  };
+
+  const merged = buildMergedSession({ parsed, magpieRows, orcaAccounts, activeAccounts });
+  assert.equal(merged.turns.length, 3);
+  assert.equal(merged.turns[0].modelLabel, 'gemini-Neon(Orchestrator)');
+  assert.equal(merged.turns[0].account, 'alex@example.com');
+  assert.equal(merged.turns[0].accountSub, 'Antigravity');
+  assert.equal(merged.turns[0].accountSource, 'orca-account');
+
+  assert.equal(merged.turns[1].account, 'alex@example.com');
+  assert.equal(merged.turns[1].accountSub, 'Codex · Pro Lite');
+  assert.equal(merged.turns[1].accountSource, 'gateway');
+
+  assert.equal(merged.turns[2].account, 'opencrab-2');
+  assert.equal(merged.turns[2].accountSub, 'opencrab-2');
+  assert.equal(merged.turns[2].accountSource, 'provider');
+
+  // Distinct subscriptions create separate rows in models[] even when account email matches.
+  assert.equal(merged.models.length, 3);
+
+  // paneAccount resolution via managed accountId
+  const paneMerged = buildMergedSession({
+    parsed: {
+      agentKind: 'codex',
+      modelProvider: 'openai',
+      turns: [{ turnId: 'p1', eventCursor: 0, timestampMs: 1000, model: 'gpt-6.3-astra', usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 } }],
+      contextEvents: [],
+      shapes: {},
+    },
+    paneAccount: 'acct-resolved@example.com',
+    activeAccounts,
+  });
+  assert.equal(paneMerged.turns[0].account, 'acct-resolved@example.com');
+  assert.equal(paneMerged.turns[0].accountSource, 'orca-pane');
 });

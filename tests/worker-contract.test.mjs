@@ -71,18 +71,29 @@ test('worker handles snapshot, turnContext, contextItem, and respects 900 KiB ca
     log: () => {},
   };
 
-  const worker = await startWorker(mockOrca, { home, magpieBin: '/nonexistent/missing', catalogPaths: [] });
+  const worker = await startWorker(mockOrca, { home, magpieBin: '/nonexistent/missing', orcaBin: '/nonexistent/missing', catalogPaths: [] });
   try {
     const snap = await handlers.get('dashboard.snapshot')({});
     assert.equal(snap.selectedSessionId, 'cx-live');
     assert.equal(snap.kpis.totalTokens, 12240);
     assert.equal(snap.kpis.cacheReadTokens, 10000);
     assert.equal(snap.kpis.inputTokens, 2000);
+    assert.equal(snap.turns[0].modelLabel, 'gpt-6.3-astra');
+    assert.equal(snap.turns[0].servedModelLabel, 'gpt-6.3-astra');
+    assert.equal(snap.turns[0].accountSub, 'Codex');
+    assert.equal(snap.models[0].modelLabel, 'gpt-6.3-astra');
+    assert.equal(snap.models[0].accountSub, 'Codex');
     assert.ok(Buffer.byteLength(JSON.stringify(snap), 'utf8') < 900 * 1024);
     assert.ok(statusUpdates.length >= 1);
 
     const ctxRes = await handlers.get('dashboard.turnContext')({ sessionId: 'cx-live', turnId: snap.turns[0].turnId });
     assert.equal(ctxRes.context.usedTokens, 12000);
+    assert.equal(ctxRes.modelLabel, 'gpt-6.3-astra');
+    assert.equal(ctxRes.servedModelLabel, 'gpt-6.3-astra');
+    assert.equal(ctxRes.accountSub, 'Codex');
+    assert.equal(ctxRes.routing.requestedModelLabel, 'gpt-6.3-astra');
+    assert.equal(ctxRes.routing.servedModelLabel, 'gpt-6.3-astra');
+    assert.equal(ctxRes.routing.accountSub, 'Codex');
     assert.ok(Buffer.byteLength(JSON.stringify(ctxRes), 'utf8') < 900 * 1024);
 
     // Invalid turnId must return turn_not_found rather than falling back to the last turn.
@@ -178,7 +189,7 @@ test('worker refuses to fall back to unrelated workspace sessions when focused w
     hooks: { on: () => ({ dispose() {} }) },
     log: () => {},
   };
-  const worker = await startWorker(mockOrca, { home, magpieBin: '/nonexistent/missing', catalogPaths: [] });
+  const worker = await startWorker(mockOrca, { home, magpieBin: '/nonexistent/missing', orcaBin: '/nonexistent/missing', catalogPaths: [] });
   try {
     const snap = await handlers.get('dashboard.snapshot')({});
     assert.equal(snap.selectedSessionId, null);
@@ -254,7 +265,7 @@ test('worker enforces 900 KiB IPC ceiling on turnContext with 12000 distinct ite
     hooks: { on: () => ({ dispose() {} }) },
     log: () => {},
   };
-  const worker = await startWorker(mockOrca, { home, magpieBin: '/nonexistent/missing', catalogPaths: [] });
+  const worker = await startWorker(mockOrca, { home, magpieBin: '/nonexistent/missing', orcaBin: '/nonexistent/missing', catalogPaths: [] });
   try {
     const snap = await handlers.get('dashboard.snapshot')({});
     const ctxRes = await handlers.get('dashboard.turnContext')({ sessionId: 'cx-big', turnId: snap.turns[0].turnId });
@@ -331,7 +342,7 @@ test('manifest, README, view assets, and exported snapshot JSON contain no magpi
     hooks: { on: () => ({ dispose() {} }) },
     log: () => {},
   };
-  const worker = await startWorker(mockOrca, { home, magpieBin: '/nonexistent/missing', catalogPaths: [] });
+  const worker = await startWorker(mockOrca, { home, magpieBin: '/nonexistent/missing', orcaBin: '/nonexistent/missing', catalogPaths: [] });
   try {
     const snap = await handlers.get('dashboard.snapshot')({});
     assert.equal(snap.settings.theme, 'auto');
@@ -341,7 +352,7 @@ test('manifest, README, view assets, and exported snapshot JSON contain no magpi
   }
 
   configuredTheme = 'light';
-  const workerLight = await startWorker(mockOrca, { home, magpieBin: '/nonexistent/missing', catalogPaths: [] });
+  const workerLight = await startWorker(mockOrca, { home, magpieBin: '/nonexistent/missing', orcaBin: '/nonexistent/missing', catalogPaths: [] });
   try {
     const snapLight = await handlers.get('dashboard.snapshot')({});
     assert.equal(snapLight.settings.theme, 'light');

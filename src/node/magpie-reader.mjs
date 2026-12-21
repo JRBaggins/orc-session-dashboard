@@ -266,20 +266,31 @@ export function createMagpieReader({ home = homedir(), magpieBin = '', now = () 
     try {
       const list = JSON.parse(stdout);
       const map = {};
+      const all = [];
       if (Array.isArray(list)) {
         for (const item of list) {
           if (!item || typeof item !== 'object') continue;
-          const agent = String(item.agent || '').toLowerCase();
-          if (!agent) continue;
-          if (item.active === true || !map[agent]) {
-            map[agent] = {
-              user: String(item.user || ''),
-              plan: String(item.plan || ''),
-              active: item.active === true,
-            };
+          const rawAgent = String(item.agent || '').toLowerCase();
+          if (!rawAgent) continue;
+          const normalized = rawAgent === 'antigravity' ? 'agy' : rawAgent;
+          const entry = {
+            agent: normalized,
+            user: String(item.user || ''),
+            plan: String(item.plan || ''),
+            active: item.active === true,
+            on: item.on !== false,
+            lapsed: typeof item.lapsed === 'string' && item.lapsed ? item.lapsed : '',
+          };
+          all.push(entry);
+          if (entry.active || !map[rawAgent]) {
+            map[rawAgent] = entry;
+          }
+          if (normalized !== rawAgent && (entry.active || !map[normalized])) {
+            map[normalized] = entry;
           }
         }
       }
+      map._all = all;
       accountsCache = { at: now(), map };
       return map;
     } catch {
@@ -296,6 +307,10 @@ export function createMagpieReader({ home = homedir(), magpieBin = '', now = () 
       ...row,
       timeMs: Number.isFinite(timeMs) ? timeMs : extra?.timeMs ?? NaN,
       providerAccount: row.provider_account || extra?.providerAccount || '',
+      session_account: row.session_account || '',
+      session_provider: row.session_provider || '',
+      session_official_login: row.session_official_login || '',
+      provider_key_name: row.provider_key_name || '',
       flow_ms: extra?.flow_ms || 0,
       first_text_ms: extra?.first_text_ms || 0,
       first_reasoning_ms: extra?.first_reasoning_ms || 0,

@@ -69,6 +69,8 @@ test('matches verified multi-tier official pricing to 6 decimal places', () => {
   near(calculateTurnCost('gpt-6.1-terra', { input: 2292, output: 252, cacheRead: 111607 }), 0.009132);
   near(calculateTurnCost('claude-opus-5-5-high', { input: 457, output: 565, cacheRead: 402105 }), 0.093549);
   near(calculateTurnCost('gemini-pro-orchestrator', { input: 7701, output: 2592, cacheRead: 401886 }), 0.163021);
+  near(calculateTurnCost('gemini-pro-orchestrator-neon', { input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000 }), 18.15);
+  near(calculateTurnCost('gemini-pro-orchestrator-carbon', { input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000 }), 24.2);
   near(calculateTurnCost('gemini-flash-worker-agy', { input: 2417, output: 1204, cacheRead: 341084 }), 0.038237);
 
   // Service tier multipliers: priority/fast = 2.0x, flex/batch = 0.5x

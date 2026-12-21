@@ -1,5 +1,6 @@
 // Merges parsed transcript turns with local gateway routing/usage records and account metadata
 // into unified Session KPIs, Model/Account breakdown, Errors list, and Turn ("Tune") list.
+import { formatModelDisplayName, formatSubscriptionLabel } from './model-labels.mjs';
 import { calculateTurnCost } from './pricing.mjs';
 import {
   addUsage,
@@ -23,21 +24,173 @@ const AGENT_OWN_LOGIN_LABEL = {
   agy: "Antigravity's own sign-in",
 };
 
-function resolveAccount({ magpieRow = null, agentKind = 'codex', paneAccount = null }) {
+function normalizeBuiltInBucket(raw) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (!s || s === 'session-unknown') return null;
+  if (s === 'codex' || s === 'openai') return 'codex';
+  if (s === 'claude' || s === 'anthropic' || s === 'claude-desktop' || s === 'claude-code') return 'claude';
+  if (s === 'agy' || s === 'antigravity' || s === 'google' || s === 'google-vertex') return 'agy';
+  return null;
+}
+
+function inferSubscriptionBucket({ magpieRow = null, agentKind = 'codex' }) {
+  const explicitProv = String(magpieRow?.provider || '').trim();
+  const cleanProv = explicitProv && explicitProv.toLowerCase() !== 'session-unknown' ? explicitProv : '';
+  if (cleanProv) {
+    const builtIn = normalizeBuiltInBucket(cleanProv);
+    if (builtIn) return { bucket: builtIn, isCustomProvider: false };
+    return { bucket: cleanProv, isCustomProvider: true };
+  }
+
+  const sessProv = String(magpieRow?.session_provider || '').trim();
+  const cleanSessProv = sessProv && sessProv.toLowerCase() !== 'session-unknown' ? sessProv : '';
+  if (cleanSessProv) {
+    const builtIn = normalizeBuiltInBucket(cleanSessProv);
+    if (builtIn) return { bucket: builtIn, isCustomProvider: false };
+    return { bucket: cleanSessProv, isCustomProvider: true };
+  }
+
+  const rowAgent = normalizeBuiltInBucket(magpieRow?.agent);
+  if (rowAgent) return { bucket: rowAgent, isCustomProvider: false };
+
+  return { bucket: normalizeBuiltInBucket(agentKind) || agentKind || 'codex', isCustomProvider: false };
+}
+
+function lookupGatewayAccount(bucket, activeAccounts) {
+  if (!activeAccounts || typeof activeAccounts !== 'object') return null;
+  if (Array.isArray(activeAccounts._all)) {
+    const matches = activeAccounts._all.filter(
+      (a) => a && a.user && (a.agent === bucket || (bucket === 'agy' && a.agent === 'antigravity'))
+    );
+    if (matches.length > 0) {
+      return matches.find((a) => a.active === true) || matches[0];
+    }
+  }
+  const direct = activeAccounts[bucket] || (bucket === 'agy' ? activeAccounts.antigravity : null);
+  return direct && direct.user ? direct : null;
+}
+
+function lookupPlanForEmail(bucket, email, activeAccounts, orcaAccounts) {
+  const emailLower = String(email ?? '').trim().toLowerCase();
+  if (!emailLower) return '';
+  if (activeAccounts && typeof activeAccounts === 'object') {
+    if (Array.isArray(activeAccounts._all)) {
+      const hit = activeAccounts._all.find(
+        (a) =>
+          a &&
+          (a.agent === bucket || (bucket === 'agy' && a.agent === 'antigravity')) &&
+          String(a.user || '').trim().toLowerCase() === emailLower &&
+          a.plan
+      );
+      if (hit) return String(hit.plan);
+    }
+    const direct = activeAccounts[bucket] || (bucket === 'agy' ? activeAccounts.antigravity : null);
+    if (direct && String(direct.user || '').trim().toLowerCase() === emailLower && direct.plan) {
+      return String(direct.plan);
+    }
+  }
+  const local = orcaAccounts?.localProfiles?.[bucket];
+  if (local && String(local.email || '').trim().toLowerCase() === emailLower && local.plan) {
+    return String(local.plan);
+  }
+  return '';
+}
+
+function lookupAuthMethod(bucket, email, orcaAccounts) {
+  const entry = orcaAccounts?.byAgent?.[bucket];
+  if (!entry) return '';
+  const emailLower = String(email ?? '').trim().toLowerCase();
+  if (emailLower && Array.isArray(entry.accounts)) {
+    const hit = entry.accounts.find((a) => String(a.email || '').trim().toLowerCase() === emailLower && a.authMethod);
+    if (hit) return String(hit.authMethod);
+  }
+  return typeof entry.authMethod === 'string' ? entry.authMethod : '';
+}
+
+function resolveAccount({
+  magpieRow = null,
+  agentKind = 'codex',
+  paneAccount = null,
+  activeAccounts = {},
+  orcaAccounts = null,
+}) {
+  const { bucket, isCustomProvider } = inferSubscriptionBucket({ magpieRow, agentKind });
+
   if (magpieRow) {
     const direct =
       (magpieRow.provider_account || '').trim() ||
       (magpieRow.session_account || '').trim() ||
       (magpieRow.providerAccount || '').trim() ||
       (magpieRow.provider_key_name || '').trim();
-    if (direct) return { label: direct, source: 'gateway' };
+    if (direct) {
+      const plan = isCustomProvider ? '' : lookupPlanForEmail(bucket, direct, activeAccounts, orcaAccounts);
+      const authMethod = isCustomProvider ? '' : lookupAuthMethod(bucket, direct, orcaAccounts);
+      return {
+        label: direct,
+        sub: formatSubscriptionLabel(bucket, plan, authMethod),
+        source: 'gateway',
+      };
+    }
   }
-  if (paneAccount && typeof paneAccount === 'string' && paneAccount.trim()) {
-    return { label: paneAccount.trim(), source: 'orca-pane' };
+
+  if (!isCustomProvider && paneAccount && typeof paneAccount === 'string' && paneAccount.trim()) {
+    const label = paneAccount.trim();
+    const plan = lookupPlanForEmail(bucket, label, activeAccounts, orcaAccounts);
+    const authMethod = lookupAuthMethod(bucket, label, orcaAccounts);
+    return {
+      label,
+      sub: formatSubscriptionLabel(bucket, plan, authMethod),
+      source: 'orca-pane',
+    };
   }
-  // Never overwrite historical unenriched turns with the currently active account.
+
+  // Never stamp a third-party provider without an explicit account with the user's OAuth login email.
+  if (isCustomProvider) {
+    return {
+      label: bucket,
+      sub: bucket,
+      source: 'provider',
+    };
+  }
+
+  const orcaAcct = orcaAccounts?.byAgent?.[bucket];
+  if (orcaAcct?.email) {
+    const label = orcaAcct.email.trim();
+    const plan = lookupPlanForEmail(bucket, label, activeAccounts, orcaAccounts);
+    const authMethod = lookupAuthMethod(bucket, label, orcaAccounts);
+    return {
+      label,
+      sub: formatSubscriptionLabel(bucket, plan, authMethod),
+      source: 'orca-account',
+    };
+  }
+
+  const gwAcct = lookupGatewayAccount(bucket, activeAccounts);
+  if (gwAcct?.user) {
+    const label = String(gwAcct.user).trim();
+    const plan = String(gwAcct.plan || '').trim();
+    const authMethod = lookupAuthMethod(bucket, label, orcaAccounts);
+    return {
+      label,
+      sub: formatSubscriptionLabel(bucket, plan, authMethod),
+      source: 'gateway-account',
+    };
+  }
+
+  const localAcct = orcaAccounts?.localProfiles?.[bucket];
+  if (localAcct?.email) {
+    const label = String(localAcct.email).trim();
+    const plan = String(localAcct.plan || '').trim();
+    return {
+      label,
+      sub: formatSubscriptionLabel(bucket, plan),
+      source: 'local-profile',
+    };
+  }
+
   return {
-    label: AGENT_OWN_LOGIN_LABEL[agentKind] || 'Default sign-in',
+    label: AGENT_OWN_LOGIN_LABEL[bucket] || 'Default sign-in',
+    sub: formatSubscriptionLabel(bucket),
     source: 'default',
   };
 }
@@ -63,6 +216,7 @@ export function buildMergedSession({
   parsed,
   magpieRows = [],
   activeAccounts = {},
+  orcaAccounts = null,
   paneAccount = null,
   includePredictions = true,
   sessionMeta = {},
@@ -143,6 +297,8 @@ export function buildMergedSession({
 
     const model = String(mRow?.requested_model || mRow?.req || mRow?.model || turn.model || 'unknown');
     const servedModel = String(mRow?.served_model || mRow?.served || mRow?.model || turn.model || model);
+    const modelLabel = formatModelDisplayName(model, { catalog });
+    const servedModelLabel = formatModelDisplayName(servedModel, { catalog });
     const provider = String(
       mRow?.provider && mRow.provider !== 'session-unknown'
         ? mRow.provider
@@ -173,7 +329,7 @@ export function buildMergedSession({
       (Number(mRow?.status) >= 400);
     const errorMessage = mRow?.error_message || turn.errorMessage || null;
     const errorStatus = Number.isFinite(Number(mRow?.status)) && Number(mRow.status) > 0 ? Number(mRow.status) : turn.errorStatus ?? (isError ? 0 : 200);
-    const account = resolveAccount({ magpieRow: mRow, agentKind, paneAccount });
+    const account = resolveAccount({ magpieRow: mRow, agentKind, paneAccount, activeAccounts, orcaAccounts });
     const kind = String(mRow?.kind || 'chat');
     const isPrediction = kind === 'composer_predictions';
 
@@ -182,10 +338,13 @@ export function buildMergedSession({
       host: mRow?.host || null,
       endpoint: mRow?.endpoint || null,
       requestedModel: model,
+      requestedModelLabel: modelLabel,
       servedModel,
+      servedModelLabel,
       provider,
       swapped,
       account: account.label,
+      accountSub: account.sub,
       accountSource: account.source,
       effort,
       kind,
@@ -208,9 +367,12 @@ export function buildMergedSession({
       shapeHash: turn.shapeHash ?? null,
       timestampMs: turn.timestampMs ?? (Number.isFinite(Date.parse(mRow?.time || '')) ? Date.parse(mRow.time) : Date.now()),
       model,
+      modelLabel,
       servedModel,
+      servedModelLabel,
       provider,
       account: account.label,
+      accountSub: account.sub,
       accountSource: account.source,
       effort,
       swapped,
@@ -252,6 +414,8 @@ export function buildMergedSession({
     });
     const model = String(mRow.requested_model || mRow.req || mRow.model || 'unknown');
     const servedModel = String(mRow.served_model || mRow.served || mRow.model || model);
+    const modelLabel = formatModelDisplayName(model, { catalog });
+    const servedModelLabel = formatModelDisplayName(servedModel, { catalog });
     const provider = String(
       mRow.provider && mRow.provider !== 'session-unknown'
         ? mRow.provider
@@ -270,7 +434,7 @@ export function buildMergedSession({
     const costUsd = Number.isFinite(ledgerCost) && ledgerCost >= 0 ? ledgerCost : estCost;
     const costSource = Number.isFinite(ledgerCost) && ledgerCost >= 0 ? 'ledger' : estCost !== null ? 'catalog' : 'unknown';
     const isError = mRow.error === true || mRow.error === 'true' || Number(mRow.status) >= 400;
-    const account = resolveAccount({ magpieRow: mRow, agentKind, paneAccount });
+    const account = resolveAccount({ magpieRow: mRow, agentKind, paneAccount, activeAccounts, orcaAccounts });
     const kind = String(mRow.kind || 'chat');
     const isPrediction = kind === 'composer_predictions';
 
@@ -284,9 +448,12 @@ export function buildMergedSession({
       shapeHash: refTurn?.shapeHash ?? null,
       timestampMs: Number.isFinite(r.timeMs) ? r.timeMs : Date.now(),
       model,
+      modelLabel,
       servedModel,
+      servedModelLabel,
       provider,
       account: account.label,
+      accountSub: account.sub,
       accountSource: account.source,
       effort: mRow.effort || null,
       swapped,
@@ -314,10 +481,13 @@ export function buildMergedSession({
         host: mRow.host || null,
         endpoint: mRow.endpoint || null,
         requestedModel: model,
+        requestedModelLabel: modelLabel,
         servedModel,
+        servedModelLabel,
         provider,
         swapped,
         account: account.label,
+        accountSub: account.sub,
         accountSource: account.source,
         effort: mRow.effort || null,
         kind,
@@ -381,7 +551,9 @@ export function buildMergedSession({
         turnNumber: t.turnNumber,
         timestampMs: t.timestampMs,
         model: t.servedModel || t.model,
+        modelLabel: t.servedModelLabel || t.modelLabel,
         account: t.account,
+        accountSub: t.accountSub || '',
         status: t.errorStatus,
         errorType: t.errorType || null,
         message: t.errorMessage || 'Unknown request error',
@@ -405,12 +577,15 @@ export function buildMergedSession({
       durMsSum += t.durationMs;
     }
 
-    const key = `${t.servedModel || t.model}||${t.account}||${t.provider}`;
+    const key = `${t.servedModel || t.model}||${t.account}||${t.accountSub || ''}||${t.provider}`;
     let mg = modelGroups.get(key);
     if (!mg) {
       mg = {
         model: t.servedModel || t.model,
+        modelLabel: t.servedModelLabel || t.modelLabel,
         account: t.account,
+        accountSub: t.accountSub || '',
+        accountSource: t.accountSource,
         provider: t.provider,
         usage: emptyUsage(),
         requests: 0,
@@ -448,7 +623,10 @@ export function buildMergedSession({
   const models = [...modelGroups.values()]
     .map((mg) => ({
       model: mg.model,
+      modelLabel: mg.modelLabel,
       account: mg.account,
+      accountSub: mg.accountSub,
+      accountSource: mg.accountSource,
       provider: mg.provider,
       totalTokens: totalAllTokens(mg.usage),
       inputTokens: mg.usage.input,
@@ -525,6 +703,11 @@ export function buildMergedSession({
     turns: visibleTurns,
     hiddenPredictionsCount: includePredictions ? 0 : mergedTurns.length - visibleTurns.length,
     activeAccountHint: (() => {
+      const orcaAcct = orcaAccounts?.byAgent?.[agentKind];
+      if (orcaAcct?.email) {
+        const plan = lookupPlanForEmail(agentKind, orcaAcct.email, activeAccounts, orcaAccounts);
+        return plan ? `${orcaAcct.email} (${plan})` : orcaAcct.email;
+      }
       const active = activeAccounts[agentKind] || activeAccounts[agentKind === 'agy' ? 'antigravity' : agentKind];
       if (!active || !active.user || active.active !== true) return null;
       return active.plan ? `${active.user} (${active.plan})` : active.user;

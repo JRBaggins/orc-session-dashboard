@@ -1,6 +1,13 @@
 // Controller for both right-sidebar panel (index.html) and full-tab editor (editor.html).
 // Zero external dependencies; every untrusted string is rendered strictly via esc().
 import {
+  DRAWER_BATCH_SIZE,
+  computeEntrySlice,
+  filterDrawerEntries,
+  highlightEscapedHtml,
+  summarizeEntryFirstLine,
+} from './drawer-helpers.js';
+import {
   agentDisplayName,
   esc,
   fmtBytes,
@@ -18,6 +25,14 @@ import { displayItemLabel, renderTreemapHtml } from './treemap.js';
 
 const api = window.orca;
 const appEl = document.getElementById('app');
+const drawerRootEl = (() => {
+  const existing = document.getElementById('drawer-root');
+  if (existing) return existing;
+  const el = document.createElement('div');
+  el.id = 'drawer-root';
+  document.body.appendChild(el);
+  return el;
+})();
 
 const ICON_TREEMAP =
   '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2" width="7.2" height="12" rx="1.6"/><rect x="10.2" y="2" width="4.3" height="6.2" rx="1.4"/><rect x="10.2" y="9.7" width="4.3" height="4.3" rx="1.4"/></svg>';
@@ -53,7 +68,7 @@ const state = {
   pollTimer: null,
   turnReqSeq: 0,
   drawerReqSeq: 0,
-  // Context Item Detail Drawer
+  // Context Item Detail Drawer (isolated inside #drawer-root)
   drawer: {
     open: false,
     loading: false,
@@ -62,7 +77,16 @@ const state = {
     error: null,
     search: '',
     collapsed: new Set(),
-    copied: false,
+    searchCollapsed: new Set(),
+    fullExpanded: new Set(),
+    renderedCount: 0,
+    matchedEntries: [],
+    copiedAll: false,
+    searchTimer: null,
+    observer: null,
+    scrollEl: null,
+    scrollHandler: null,
+    returnFocusEl: null,
   },
 };
 
@@ -99,14 +123,42 @@ async function callWorker(name, input = {}, timeoutMs = 25000) {
   return api.plugin.request(name, input, { timeoutMs });
 }
 
+function unmountDrawer({ restoreFocus = true } = {}) {
+  const d = state.drawer;
+  if (d.searchTimer) {
+    clearTimeout(d.searchTimer);
+    d.searchTimer = null;
+  }
+  if (d.observer) {
+    d.observer.disconnect();
+    d.observer = null;
+  }
+  if (d.scrollEl && d.scrollHandler) {
+    d.scrollEl.removeEventListener('scroll', d.scrollHandler);
+  }
+  const returnEl = d.returnFocusEl;
+  d.scrollEl = null;
+  d.scrollHandler = null;
+  d.returnFocusEl = null;
+  d.open = false;
+  d.loading = false;
+  d.detail = null;
+  d.error = null;
+  d.matchedEntries = [];
+  d.renderedCount = 0;
+  d.copiedAll = false;
+  drawerRootEl.innerHTML = '';
+  document.body.classList.remove('drawer-open');
+  if (restoreFocus && returnEl && returnEl.isConnected && typeof returnEl.focus === 'function') {
+    try { returnEl.focus(); } catch { /* ignore */ }
+  }
+}
+
 function invalidateSelectionRequests({ close = true } = {}) {
   state.turnReqSeq += 1;
   state.drawerReqSeq += 1;
   if (close) {
-    state.drawer.open = false;
-    state.drawer.loading = false;
-    state.drawer.detail = null;
-    state.drawer.error = null;
+    unmountDrawer({ restoreFocus: false });
   }
 }
 
@@ -178,6 +230,11 @@ async function openContextItem(itemId, { append = false } = {}) {
   const seq = ++state.drawerReqSeq;
   const d = state.drawer;
   if (!append) {
+    if (d.searchTimer) {
+      clearTimeout(d.searchTimer);
+      d.searchTimer = null;
+    }
+    d.returnFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     d.open = true;
     d.loading = true;
     d.itemId = itemId;
@@ -185,11 +242,16 @@ async function openContextItem(itemId, { append = false } = {}) {
     d.error = null;
     d.search = '';
     d.collapsed = new Set();
-    d.copied = false;
-    render();
+    d.searchCollapsed = new Set();
+    d.fullExpanded = new Set();
+    d.renderedCount = 0;
+    d.matchedEntries = [];
+    d.copiedAll = false;
+    mountDrawerShell();
   } else {
     d.loading = true;
-    render();
+    d.error = null;
+    updateDrawerFooter();
   }
 
   try {
@@ -213,8 +275,13 @@ async function openContextItem(itemId, { append = false } = {}) {
     }
     if (res?.error || !res?.detail) {
       d.error = res?.error || 'item_not_found';
+      if (!append) renderDrawerStateMessage();
+      else updateDrawerFooter();
     } else if (append && d.detail) {
+      d.error = null;
       const mergedEntries = [...d.detail.entries];
+      let extendedEntryIndex = null;
+      let addedEntries = 0;
       for (const incoming of res.detail.entries) {
         const last = mergedEntries[mergedEntries.length - 1];
         if (last && last.index === incoming.index && incoming.byteStart > 0) {
@@ -224,22 +291,38 @@ async function openContextItem(itemId, { append = false } = {}) {
             byteEnd: incoming.byteEnd,
             truncated: incoming.byteEnd < incoming.totalBytes,
           };
+          extendedEntryIndex = last.index;
         } else {
           mergedEntries.push(incoming);
+          addedEntries += 1;
         }
       }
       d.detail = {
         ...res.detail,
         entries: mergedEntries,
       };
+      d.matchedEntries = filterDrawerEntries(d.detail.entries, d.search);
+      updateDrawerHeaderAndToolbar();
+      if (extendedEntryIndex !== null) {
+        d.fullExpanded.add(extendedEntryIndex);
+        d.collapsed.delete(extendedEntryIndex);
+        d.searchCollapsed.delete(extendedEntryIndex);
+        patchEntryCardByIndex(extendedEntryIndex);
+      }
+      if (addedEntries > 0) {
+        appendNextDrawerBatch();
+      }
+      updateDrawerFooter();
     } else {
       d.detail = res.detail;
-      // Default-expand first 6 entries so huge tool groups stay responsive
-      if (d.detail.entries.length > 6) {
-        for (let i = 6; i < d.detail.entries.length; i++) {
+      // Default-expand first 3 entries so large multi-entry tool groups stay scannable and fast.
+      if (d.detail.entries.length > 3) {
+        for (let i = 3; i < d.detail.entries.length; i++) {
           d.collapsed.add(d.detail.entries[i].index);
         }
       }
+      updateDrawerHeaderAndToolbar();
+      renderDrawerEntries({ reset: true });
     }
   } catch (err) {
     if (
@@ -252,6 +335,8 @@ async function openContextItem(itemId, { append = false } = {}) {
       return;
     }
     d.error = `${err?.code ?? 'error'}: ${err?.message ?? err}`;
+    if (!append) renderDrawerStateMessage();
+    else updateDrawerFooter();
   } finally {
     if (
       seq === state.drawerReqSeq &&
@@ -261,17 +346,14 @@ async function openContextItem(itemId, { append = false } = {}) {
       d.itemId === itemId
     ) {
       d.loading = false;
-      render();
+      updateDrawerFooter();
     }
   }
 }
 
 function closeDrawer() {
   state.drawerReqSeq += 1;
-  state.drawer.open = false;
-  state.drawer.detail = null;
-  state.drawer.error = null;
-  render();
+  unmountDrawer();
 }
 
 function schedulePoll() {
@@ -399,10 +481,13 @@ function renderErrorsBanner(t) {
       <div class="error-list">
         ${shown
           .map(
-            (e) => `<button type="button" class="error-row" data-jump-turn="${esc(e.turnId)}">
-              <strong>#${e.turnNumber} · ${fmtClock(e.timestampMs)}</strong> · ${esc(e.model)} · ${esc(e.account)}${e.status ? ` · HTTP ${esc(e.status)}` : ''}
+            (e) => {
+              const modelName = e.modelLabel || e.model;
+              return `<button type="button" class="error-row" data-jump-turn="${esc(e.turnId)}">
+              <strong>#${e.turnNumber} · ${fmtClock(e.timestampMs)}</strong> · <span title="${esc(e.model)}">${esc(modelName)}</span> · ${esc(e.account)}${e.accountSub && e.accountSub !== e.account ? ` (${esc(e.accountSub)})` : ''}${e.status ? ` · HTTP ${esc(e.status)}` : ''}
               <div class="muted">${esc(e.message)}</div>
-            </button>`
+            </button>`;
+            }
           )
           .join('')}
       </div>
@@ -437,19 +522,30 @@ function renderModelTable(t, lang) {
               <tbody>
                 ${models
                   .map(
-                    (m) => `<tr>
+                    (m) => {
+                      const displayModel = m.modelLabel || m.model;
+                      const modelTitle = displayModel !== m.model ? `${displayModel} (${m.model})` : m.model;
+                      const hasSub = Boolean(m.accountSub && m.accountSub !== m.account);
+                      const narrowAcct = hasSub ? `${m.account} · ${m.accountSub}` : m.account;
+                      return `<tr>
                       <td class="model-name">
-                        <span class="model-cell-title" title="${esc(m.model)}">${esc(m.model)}</span>
-                        <span class="model-narrow-sub" title="${esc(m.account)}">${esc(m.account)} · ${fmtPct(m.cacheHitRate, 1)}${m.avgTtftMs ? ` · ${fmtDuration(m.avgTtftMs, lang)}` : ''}</span>
+                        <span class="model-cell-title" title="${esc(modelTitle)}">${esc(displayModel)}</span>
+                        <span class="model-narrow-sub" title="${esc(narrowAcct)}">${esc(narrowAcct)} · ${fmtPct(m.cacheHitRate, 1)}${m.avgTtftMs ? ` · ${fmtDuration(m.avgTtftMs, lang)}` : ''}</span>
                       </td>
-                      <td class="col-hide-narrow">${esc(m.account)}</td>
+                      <td class="col-hide-narrow">
+                        <span class="acct-cell">
+                          <span class="acct-name" title="${esc(m.account)}">${esc(m.account)}</span>
+                          ${hasSub ? `<span class="tag-quiet acct-sub">${esc(m.accountSub)}</span>` : ''}
+                        </span>
+                      </td>
                       <td class="num">${fmtTps(m.avgTps, lang)}</td>
                       <td class="num col-hide-narrow">${fmtDuration(m.avgTtftMs, lang)}</td>
                       <td class="num col-hide-narrow">${fmtDuration(m.avgDurationMs, lang)}</td>
                       <td class="num col-hide-narrow">${fmtPct(m.cacheHitRate, 1)}</td>
                       <td class="num">${m.requests}${m.errors > 0 ? ` / <span class="err-count">${m.errors}</span>` : ''}</td>
                       <td class="num cost-cell">${fmtCost(m.costUsd)}${m.unpriced > 0 ? ` <span class="unpriced-tag">${esc(t.kpiUnpriced(m.unpriced))}</span>` : ''}</td>
-                    </tr>`
+                    </tr>`;
+                    }
                   )
                   .join('')}
               </tbody>
@@ -462,12 +558,14 @@ function renderModelTable(t, lang) {
 
 function renderTurnList(t, lang) {
   const allTurns = state.snapshot?.turns || [];
+  const distinctSubs = new Set(allTurns.map((x) => x.accountSub).filter(Boolean));
+  const multiSub = distinctSubs.size > 1;
   const q = state.turnSearch.trim().toLowerCase();
   let list = allTurns.filter((turn) => {
     if (state.turnFilter === 'chat' && turn.isPrediction) return false;
     if (state.turnFilter === 'errors' && !turn.error) return false;
     if (q) {
-      const hay = `${turn.model} ${turn.servedModel} ${turn.account} ${turn.promptPreview} ${turn.errorMessage || ''}`.toLowerCase();
+      const hay = `${turn.model} ${turn.modelLabel || ''} ${turn.servedModel} ${turn.servedModelLabel || ''} ${turn.account} ${turn.accountSub || ''} ${turn.promptPreview} ${turn.errorMessage || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -493,9 +591,15 @@ function renderTurnList(t, lang) {
             : isFirstOfRound
               ? (turn.promptPreview || turn.replyPreview)
               : (turn.replyPreview || turn.promptPreview);
+          const reqLabel = turn.modelLabel || turn.model;
+          const srvLabel = turn.servedModelLabel || turn.servedModel;
           const modelLabel = turn.swapped && turn.servedModel && turn.servedModel !== turn.model
+            ? `${reqLabel} → ${srvLabel}`
+            : reqLabel;
+          const rawModelTitle = turn.swapped && turn.servedModel && turn.servedModel !== turn.model
             ? `${turn.model} → ${turn.servedModel}`
             : turn.model;
+          const showSubBadge = Boolean(multiSub && turn.accountSub && turn.accountSub !== turn.account);
 
           return `
             <button type="button" class="turn-row ${isSel ? 'selected' : ''}" aria-pressed="${isSel ? 'true' : 'false'}" data-turn-id="${esc(turn.turnId)}">
@@ -505,13 +609,14 @@ function renderTurnList(t, lang) {
               </span>
               <span class="turn-main">
                 <span class="turn-line-1">
-                  <span class="turn-model" title="${esc(modelLabel)}">${esc(modelLabel)}</span>
+                  <span class="turn-model" title="${esc(rawModelTitle)}">${esc(modelLabel)}</span>
                   ${turn.isPrediction ? `<span class="tag-quiet">${esc(t.badgePrediction)}</span>` : ''}
                   ${turn.swapped ? `<span class="tag-swap">${esc(t.badgeSwapped)}</span>` : ''}
                   ${turn.error ? `<span class="tag-err">${esc(t.badgeError)}</span>` : ''}
-                  <span class="turn-acct-inline" title="${esc(turn.account)}">
+                  <span class="turn-acct-inline" title="${esc(turn.accountSub && turn.accountSub !== turn.account ? `${turn.account} · ${turn.accountSub}` : turn.account)}">
                     <span class="status-dot ${turn.error ? 'err' : ''}"></span>
                     <span class="turn-acct-name">${esc(turn.account)}</span>
+                    ${showSubBadge ? `<span class="tag-quiet acct-sub">${esc(turn.accountSub)}</span>` : ''}
                     ${turn.effort ? `<span class="muted">· ${esc(turn.effort)}</span>` : ''}
                   </span>
                 </span>
@@ -586,6 +691,12 @@ function renderRoutingCard(t, lang) {
     `;
   }
 
+  const reqModelLabel = tc.modelLabel || tc.model;
+  const servedModelLabel = tc.servedModelLabel || tc.servedModel || reqModelLabel;
+  const accountDisplay = tc.accountSub && tc.accountSub !== tc.account
+    ? `${tc.account} (${tc.accountSub})`
+    : tc.account;
+
   return `
     <section class="card">
       <div class="card-head">
@@ -593,9 +704,9 @@ function renderRoutingCard(t, lang) {
         ${tc.error ? `<span class="tag-err">${esc(t.badgeError)}${tc.errorStatus ? ` ${esc(tc.errorStatus)}` : ''}</span>` : ''}
       </div>
       <ul class="rt-steps">
-        <li class="flow">${esc(t.routeFlow(agentName, tc.model, tc.provider || 'unknown'))}</li>
+        <li class="flow" title="${esc(tc.model)}">${esc(t.routeFlow(agentName, reqModelLabel, tc.provider || 'unknown'))}</li>
         ${tc.isPrediction ? `<li class="aside">${esc(t.routePredictionNote)}</li>` : ''}
-        <li class="${tc.swapped ? 'swap' : 'account'}">${esc(t.routeAccountLine(tc.account, tc.servedModel, tc.swapped, tc.model))}</li>
+        <li class="${tc.swapped ? 'swap' : 'account'}" title="${esc(tc.servedModel || tc.model)}">${esc(t.routeAccountLine(accountDisplay, servedModelLabel, tc.swapped, reqModelLabel))}</li>
         <li class="${tc.error ? 'bad' : 'ok'}">${esc(t.routeSummaryLine(tc.effort, dur, tok, ttft, tps, cachePct))}</li>
         ${tc.errorMessage ? `<li class="bad">${esc(tc.errorMessage)}</li>` : ''}
       </ul>
@@ -676,7 +787,7 @@ function renderContextCard(t) {
       <div class="card-head">
         <h3 class="card-title">${esc(t.contextTitle)}</h3>
         <div class="ctx-route-wrap">
-          <span class="ctx-route-text">${esc(agentDisplayName(state.snapshot?.session?.agent || ''))} › ${esc(tc.servedModel || tc.model)}</span>
+          <span class="ctx-route-text" title="${esc(tc.servedModel || tc.model)}">${esc(agentDisplayName(state.snapshot?.session?.agent || ''))} › ${esc(tc.servedModelLabel || tc.servedModel || tc.modelLabel || tc.model)}</span>
           <span class="ctx-state ${ctx.estimated ? '' : 'counted'}"><i></i>${esc(ctx.estimated ? t.estimatedTag : t.countedTag)}</span>
         </div>
       </div>
@@ -731,78 +842,470 @@ function renderContextCard(t) {
   `;
 }
 
-function renderDrawer(t) {
+async function copyTextToClipboard(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+}
+
+function activeCollapsedSet() {
+  return state.drawer.search.trim() ? state.drawer.searchCollapsed : state.drawer.collapsed;
+}
+
+function getDrawerToggleAllLabel(t) {
+  const list = state.drawer.matchedEntries || [];
+  const collapsedSet = activeCollapsedSet();
+  const anyCollapsed = list.some((e) => collapsedSet.has(e.index));
+  return anyCollapsed ? t.drawerExpandAll : t.drawerCollapseAll;
+}
+
+function getDrawerCopyAllLabel(t) {
   const d = state.drawer;
-  if (!d.open) return '';
+  if (d.copiedAll) return t.drawerCopied;
+  return d.detail?.hasMore ? t.drawerCopyLoaded : t.drawerCopy;
+}
 
-  let bodyHtml = '';
-  if (d.loading && !d.detail) {
-    bodyHtml = `<div class="empty-state">${esc(t.drawerLoading)}</div>`;
-  } else if (d.error) {
-    bodyHtml = `<div class="notice-err">${esc(d.error)}</div>`;
-  } else if (d.detail) {
-    const q = d.search.trim().toLowerCase();
-    const entries = q
-      ? d.detail.entries.filter(
-          (e) =>
-            String(e.content || '').toLowerCase().includes(q) ||
-            String(e.title || '').toLowerCase().includes(q) ||
-            String(e.meta || '').toLowerCase().includes(q)
-        )
-      : d.detail.entries;
+function buildEntryCardInnerHtml(entry, t) {
+  const d = state.drawer;
+  const isCollapsed = activeCollapsedSet().has(entry.index);
+  const singleEntry = (d.detail?.entries?.length || 0) === 1;
+  const isExpandedFull = d.fullExpanded.has(entry.index);
+  const rawContent = String(entry.content ?? '');
+  const snippet = isCollapsed ? summarizeEntryFirstLine(rawContent, 96) : '';
+  const timePart = entry.timestampMs ? `${fmtClock(entry.timestampMs)} · ` : '';
 
-    bodyHtml = entries.length
-      ? entries
-          .map((e) => {
-            const isCollapsed = d.collapsed.has(e.index) && !q;
-            return `
-              <div class="entry-card">
-                <div class="entry-head" data-toggle-entry="${e.index}">
-                  <span>
-                    <strong>#${e.index}</strong> · ${esc(e.roleOrTool || e.title)}
-                    ${e.meta ? `<span class="muted"> · ${esc(e.meta)}</span>` : ''}
-                    ${e.error ? `<span class="tag-err">${esc(t.badgeError)}</span>` : ''}
-                  </span>
-                  <span class="muted">${e.timestampMs ? `${fmtClock(e.timestampMs)} · ` : ''}${fmtTokens(e.tokens)} tok ${isCollapsed ? '▸' : '▾'}</span>
-                </div>
-                ${isCollapsed ? '' : `<pre class="entry-pre">${esc(e.content)}</pre>`}
-                ${!isCollapsed && e.truncated ? `<div class="muted" style="padding:4px 10px 8px;font-size:11px;">${esc(t.drawerTruncated)}</div>` : ''}
-              </div>
-            `;
-          })
-          .join('')
-      : `<div class="empty-state">${esc(t.drawerNoMatch)}</div>`;
+  const headHtml = `
+    <div class="entry-head" role="button" tabindex="0" aria-expanded="${isCollapsed ? 'false' : 'true'}" data-toggle-entry="${entry.index}">
+      <span class="entry-head-left">
+        <strong class="entry-head-title">#${entry.index} · ${esc(entry.roleOrTool || entry.title)}</strong>
+        ${entry.meta ? `<span class="entry-head-meta" title="${esc(entry.meta)}">${esc(entry.meta)}</span>` : ''}
+        ${entry.error ? `<span class="tag-err">${esc(t.badgeError)}</span>` : ''}
+        ${isCollapsed && snippet ? `<span class="entry-snippet">${esc(snippet)}</span>` : ''}
+      </span>
+      <span class="entry-head-right">
+        <span>${timePart}${fmtTokens(entry.tokens)} tok</span>
+        <button type="button" class="entry-copy-btn" data-copy-entry="${entry.index}">${esc(t.drawerCopyEntry)}</button>
+        <span class="entry-chevron" aria-hidden="true">${isCollapsed ? '▸' : '▾'}</span>
+      </span>
+    </div>
+  `;
 
-    if (d.detail.hasMore) {
-      const last = d.detail.entries[d.detail.entries.length - 1];
+  if (isCollapsed) {
+    return { html: headHtml, isExpanded: false, isFolded: false };
+  }
+
+  const sliceInfo = computeEntrySlice(rawContent, {
+    expandedFull: isExpandedFull,
+    singleEntry,
+    query: d.search,
+  });
+  const baseCheck = computeEntrySlice(rawContent, {
+    expandedFull: false,
+    singleEntry,
+    query: d.search,
+  });
+  const canToggleFold = sliceInfo.isFolded || (isExpandedFull && baseCheck.isFolded);
+  const preHtml = d.search.trim()
+    ? highlightEscapedHtml(sliceInfo.text, d.search)
+    : esc(sliceInfo.text);
+  const sizeLabel = fmtBytes(entry.totalBytes || rawContent.length);
+  const foldBarHtml = canToggleFold
+    ? `<div class="entry-fold-bar">
+        <button type="button" class="entry-fold-btn" data-toggle-full="${entry.index}">
+          ${esc(sliceInfo.isFolded ? t.drawerShowFull(sliceInfo.totalLines, sizeLabel) : t.drawerFoldPreview)}
+        </button>
+      </div>`
+    : '';
+  const truncatedHtml = entry.truncated
+    ? `<div class="entry-truncated-note">${esc(t.drawerTruncated)}</div>`
+    : '';
+
+  return {
+    html: `${headHtml}<div class="entry-body"><pre class="entry-pre">${preHtml}</pre>${foldBarHtml}${truncatedHtml}</div>`,
+    isExpanded: true,
+    isFolded: sliceInfo.isFolded,
+  };
+}
+
+function createEntryCardEl(entry, t) {
+  const card = document.createElement('div');
+  card.setAttribute('data-entry-card', String(entry.index));
+  const { html, isExpanded, isFolded } = buildEntryCardInnerHtml(entry, t);
+  card.className = `entry-card${isExpanded ? ' is-expanded' : ''}${isFolded ? ' is-folded' : ''}`;
+  card.innerHTML = html;
+  return card;
+}
+
+function patchEntryCardByIndex(entryIndex) {
+  const d = state.drawer;
+  const host = drawerRootEl.querySelector('#drawer-entries-host');
+  if (!host || !d.detail) return;
+  const entry = d.detail.entries.find((e) => e.index === entryIndex);
+  if (!entry) return;
+  const card = host.querySelector(`[data-entry-card="${entryIndex}"]`);
+  if (!card) return;
+  const { html, isExpanded, isFolded } = buildEntryCardInnerHtml(entry, tr());
+  card.classList.toggle('is-expanded', isExpanded);
+  card.classList.toggle('is-folded', isFolded);
+  card.innerHTML = html;
+}
+
+function updateDrawerHeaderAndToolbar() {
+  const d = state.drawer;
+  const t = tr();
+  const titleEl = drawerRootEl.querySelector('#drawer-title');
+  const metaEl = drawerRootEl.querySelector('#drawer-meta');
+  const swatchEl = drawerRootEl.querySelector('#drawer-swatch');
+  const matchEl = drawerRootEl.querySelector('#drawer-match-info');
+  const toggleAllBtn = drawerRootEl.querySelector('#btn-drawer-toggle-all');
+  const copyAllBtn = drawerRootEl.querySelector('#btn-drawer-copy');
+  const closeBtn = drawerRootEl.querySelector('#btn-drawer-close');
+  const searchEl = drawerRootEl.querySelector('#drawer-search');
+  const topBtn = drawerRootEl.querySelector('#btn-drawer-top');
+
+  const headerTitle = d.detail ? displayItemLabel(d.detail, t, { includeCount: true }) : d.itemId || '';
+  if (titleEl) titleEl.textContent = headerTitle;
+  if (metaEl) {
+    metaEl.textContent = d.detail
+      ? `${t.categories[d.detail.category] || d.detail.category} · ${t.drawerEntries(d.detail.totalEntries)} · ${fmtTokens(d.detail.tokens)} tok`
+      : '';
+  }
+  if (swatchEl && d.detail) {
+    swatchEl.className = `swatch k-${d.detail.category || 'tool_results'}`;
+  }
+  if (matchEl) {
+    if (d.detail) {
+      const total = d.detail.entries.length;
+      const matched = d.search.trim() ? d.matchedEntries.length : total;
+      matchEl.textContent = t.drawerMatchCount(matched, total);
+      matchEl.hidden = false;
+    } else {
+      matchEl.hidden = true;
+    }
+  }
+  if (toggleAllBtn) {
+    toggleAllBtn.textContent = getDrawerToggleAllLabel(t);
+    toggleAllBtn.disabled = !d.detail || d.matchedEntries.length === 0;
+  }
+  if (copyAllBtn) {
+    copyAllBtn.textContent = getDrawerCopyAllLabel(t);
+    copyAllBtn.disabled = !d.detail || d.detail.entries.length === 0;
+  }
+  if (closeBtn) closeBtn.textContent = t.drawerClose;
+  if (searchEl) searchEl.placeholder = t.drawerSearchPlaceholder;
+  if (topBtn) topBtn.textContent = `↑ ${t.drawerBackToTop}`;
+}
+
+function updateDrawerFooter() {
+  const d = state.drawer;
+  const t = tr();
+  const footer = drawerRootEl.querySelector('#drawer-footer');
+  if (!footer) return;
+
+  const parts = [];
+  if (d.detail) {
+    if (d.error) {
+      parts.push(`<div class="notice-err" role="alert" style="width:100%;margin:0;">${esc(d.error)}</div>`);
+    }
+    const remainingLocal = Math.max(0, d.matchedEntries.length - d.renderedCount);
+    if (remainingLocal > 0) {
+      parts.push(
+        `<button type="button" id="btn-drawer-more-local" class="pill-btn">${esc(t.drawerShowMoreLocal(d.renderedCount, d.matchedEntries.length))}</button>`
+      );
+    }
+    const last = d.detail.entries[d.detail.entries.length - 1];
+    const shouldShowServerMore = d.detail.hasMore && (remainingLocal === 0 || Boolean(last?.truncated));
+    if (shouldShowServerMore) {
       const moreLabel =
         last && last.truncated && last.totalBytes
           ? t.drawerLoadMoreChunk(d.detail.entries.length, d.detail.totalEntries, fmtBytes(last.byteEnd || 0), fmtBytes(last.totalBytes))
           : t.drawerLoadMore(d.detail.entries.length, d.detail.totalEntries);
-      bodyHtml += `<button type="button" id="btn-drawer-more" class="pill-btn" style="align-self:center;padding:0 14px;height:28px;" ${d.loading ? 'disabled' : ''}>${esc(moreLabel)}</button>`;
+      parts.push(
+        `<button type="button" id="btn-drawer-more" class="pill-btn" ${d.loading ? 'disabled' : ''}>${esc(moreLabel)}</button>`
+      );
     }
   }
+  footer.innerHTML = parts.join('');
+}
 
-  const copyLabel = d.copied ? t.drawerCopied : d.detail?.hasMore ? t.drawerCopyLoaded : t.drawerCopy;
-  const headerTitle = d.detail ? displayItemLabel(d.detail, t, { includeCount: true }) : d.itemId || '';
-  return `
-    <div id="drawer-backdrop" class="drawer-backdrop" role="dialog" aria-modal="true">
+function renderDrawerStateMessage() {
+  const d = state.drawer;
+  const t = tr();
+  const host = drawerRootEl.querySelector('#drawer-entries-host');
+  if (!host) return;
+  if (d.loading && !d.detail) {
+    host.innerHTML = `<div class="empty-state">${esc(t.drawerLoading)}</div>`;
+  } else if (d.error) {
+    host.innerHTML = `<div class="notice-err">${esc(d.error)}</div>`;
+  }
+  updateDrawerHeaderAndToolbar();
+  updateDrawerFooter();
+}
+
+function appendNextDrawerBatch() {
+  const d = state.drawer;
+  const host = drawerRootEl.querySelector('#drawer-entries-host');
+  if (!host || !d.detail) return;
+  const list = d.matchedEntries;
+  if (d.renderedCount >= list.length) {
+    updateDrawerFooter();
+    return;
+  }
+  const t = tr();
+  const frag = document.createDocumentFragment();
+  const end = Math.min(list.length, d.renderedCount + DRAWER_BATCH_SIZE);
+  for (let i = d.renderedCount; i < end; i++) {
+    frag.appendChild(createEntryCardEl(list[i], t));
+  }
+  host.appendChild(frag);
+  d.renderedCount = end;
+  updateDrawerFooter();
+}
+
+function renderDrawerEntries({ reset = true } = {}) {
+  const d = state.drawer;
+  const t = tr();
+  const host = drawerRootEl.querySelector('#drawer-entries-host');
+  const bodyEl = drawerRootEl.querySelector('#drawer-body');
+  if (!host || !d.detail) return;
+
+  d.matchedEntries = filterDrawerEntries(d.detail.entries, d.search);
+  if (reset) {
+    d.renderedCount = 0;
+    host.innerHTML = '';
+    if (bodyEl) bodyEl.scrollTop = 0;
+  }
+  updateDrawerHeaderAndToolbar();
+
+  if (d.matchedEntries.length === 0) {
+    host.innerHTML = `<div class="empty-state">${esc(t.drawerNoMatch)}</div>`;
+    updateDrawerFooter();
+    return;
+  }
+  appendNextDrawerBatch();
+}
+
+function refreshDrawerChromeForLang() {
+  if (!state.drawer.open) return;
+  updateDrawerHeaderAndToolbar();
+  if (state.drawer.detail) {
+    const host = drawerRootEl.querySelector('#drawer-entries-host');
+    if (host) {
+      const scrollTop = drawerRootEl.querySelector('#drawer-body')?.scrollTop || 0;
+      const t = tr();
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < Math.min(state.drawer.renderedCount, state.drawer.matchedEntries.length); i++) {
+        frag.appendChild(createEntryCardEl(state.drawer.matchedEntries[i], t));
+      }
+      host.innerHTML = '';
+      host.appendChild(frag);
+      const bodyEl = drawerRootEl.querySelector('#drawer-body');
+      if (bodyEl) bodyEl.scrollTop = scrollTop;
+    }
+    updateDrawerFooter();
+  } else {
+    renderDrawerStateMessage();
+  }
+}
+
+function mountDrawerShell() {
+  const d = state.drawer;
+  const t = tr();
+  if (d.observer) {
+    d.observer.disconnect();
+    d.observer = null;
+  }
+  if (d.scrollEl && d.scrollHandler) {
+    d.scrollEl.removeEventListener('scroll', d.scrollHandler);
+  }
+  document.body.classList.add('drawer-open');
+  drawerRootEl.innerHTML = `
+    <div id="drawer-backdrop" class="drawer-backdrop" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
       <div class="drawer-panel">
         <div class="drawer-head">
-          <div style="min-width:0;">
-            <div style="font-weight:600;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(headerTitle)}</div>
-            ${d.detail ? `<div class="muted" style="font-size:11px;">${esc(t.categories[d.detail.category] || d.detail.category)} · ${esc(t.drawerEntries(d.detail.totalEntries))} · ${fmtTokens(d.detail.tokens)} tok</div>` : ''}
+          <div class="drawer-head-main">
+            <span id="drawer-swatch" class="swatch k-tool_results"></span>
+            <div class="drawer-head-text">
+              <div id="drawer-title" class="drawer-title">${esc(d.itemId || '')}</div>
+              <div id="drawer-meta" class="drawer-meta"></div>
+            </div>
           </div>
           <button type="button" id="btn-drawer-close" class="pill-btn">${esc(t.drawerClose)}</button>
         </div>
         <div class="drawer-toolbar">
           <input id="drawer-search" class="turn-search" type="search" value="${esc(d.search)}" placeholder="${esc(t.drawerSearchPlaceholder)}" />
-          <button type="button" id="btn-drawer-copy" class="pill-btn">${esc(copyLabel)}</button>
+          <span id="drawer-match-info" class="drawer-match-info" hidden></span>
+          <button type="button" id="btn-drawer-toggle-all" class="pill-btn" disabled>${esc(t.drawerExpandAll)}</button>
+          <button type="button" id="btn-drawer-copy" class="pill-btn" disabled>${esc(t.drawerCopy)}</button>
         </div>
-        <div class="drawer-body">${bodyHtml}</div>
+        <div id="drawer-body" class="drawer-body">
+          <div id="drawer-entries-host" class="drawer-entries-host"></div>
+          <div id="drawer-sentinel" class="drawer-sentinel"></div>
+          <div id="drawer-footer" class="drawer-footer"></div>
+        </div>
+        <button type="button" id="btn-drawer-top" class="drawer-top-btn" hidden>↑ ${esc(t.drawerBackToTop)}</button>
       </div>
     </div>
   `;
+  bindDrawerEvents();
+  renderDrawerStateMessage();
+  const focusTarget = drawerRootEl.querySelector('#drawer-search') || drawerRootEl.querySelector('#btn-drawer-close');
+  if (focusTarget && typeof focusTarget.focus === 'function') {
+    try { focusTarget.focus(); } catch { /* ignore */ }
+  }
+}
+
+function bindDrawerEvents() {
+  const d = state.drawer;
+  const backdrop = drawerRootEl.querySelector('#drawer-backdrop');
+  const closeBtn = drawerRootEl.querySelector('#btn-drawer-close');
+  const searchEl = drawerRootEl.querySelector('#drawer-search');
+  const toggleAllBtn = drawerRootEl.querySelector('#btn-drawer-toggle-all');
+  const copyAllBtn = drawerRootEl.querySelector('#btn-drawer-copy');
+  const hostEl = drawerRootEl.querySelector('#drawer-entries-host');
+  const bodyEl = drawerRootEl.querySelector('#drawer-body');
+  const sentinelEl = drawerRootEl.querySelector('#drawer-sentinel');
+  const footerEl = drawerRootEl.querySelector('#drawer-footer');
+  const topBtn = drawerRootEl.querySelector('#btn-drawer-top');
+
+  closeBtn?.addEventListener('click', closeDrawer);
+  backdrop?.addEventListener('click', (e) => {
+    if (e.target === backdrop) closeDrawer();
+  });
+
+  searchEl?.addEventListener('input', (e) => {
+    const val = e.target.value;
+    if (d.searchTimer) {
+      clearTimeout(d.searchTimer);
+      d.searchTimer = null;
+    }
+    const apply = () => {
+      d.searchTimer = null;
+      const prevHas = Boolean(d.search.trim());
+      const nextHas = Boolean(val.trim());
+      if (d.search !== val && nextHas && (!prevHas || val !== d.search)) {
+        d.searchCollapsed = new Set();
+      }
+      d.search = val;
+      if (d.detail) renderDrawerEntries({ reset: true });
+    };
+    if (!val.trim()) apply();
+    else d.searchTimer = setTimeout(apply, 120);
+  });
+
+  toggleAllBtn?.addEventListener('click', () => {
+    if (!d.detail) return;
+    const list = d.matchedEntries;
+    const collapsedSet = activeCollapsedSet();
+    const anyCollapsed = list.some((e) => collapsedSet.has(e.index));
+    if (anyCollapsed) {
+      for (const e of list) collapsedSet.delete(e.index);
+    } else {
+      for (const e of list) collapsedSet.add(e.index);
+    }
+    renderDrawerEntries({ reset: true });
+  });
+
+  copyAllBtn?.addEventListener('click', async () => {
+    const detail = d.detail;
+    if (!detail) return;
+    const text = detail.entries.map((e) => `--- #${e.index} ${e.roleOrTool || e.title} ---\n${e.content}`).join('\n\n');
+    await copyTextToClipboard(text);
+    d.copiedAll = true;
+    updateDrawerHeaderAndToolbar();
+    setTimeout(() => {
+      d.copiedAll = false;
+      if (d.open) updateDrawerHeaderAndToolbar();
+    }, 1500);
+  });
+
+  const handleToggleEntry = (target) => {
+    const idx = Number(target.getAttribute('data-toggle-entry'));
+    if (!Number.isFinite(idx)) return;
+    const collapsedSet = activeCollapsedSet();
+    if (collapsedSet.has(idx)) collapsedSet.delete(idx);
+    else collapsedSet.add(idx);
+    patchEntryCardByIndex(idx);
+    updateDrawerHeaderAndToolbar();
+  };
+
+  hostEl?.addEventListener('click', async (e) => {
+    const copyBtn = e.target.closest?.('[data-copy-entry]');
+    if (copyBtn) {
+      e.stopPropagation();
+      const idx = Number(copyBtn.getAttribute('data-copy-entry'));
+      const entry = d.detail?.entries?.find((x) => x.index === idx);
+      if (!entry) return;
+      await copyTextToClipboard(String(entry.content ?? ''));
+      const t = tr();
+      copyBtn.textContent = t.drawerCopied;
+      setTimeout(() => {
+        if (copyBtn.isConnected) copyBtn.textContent = tr().drawerCopyEntry;
+      }, 1500);
+      return;
+    }
+    const foldBtn = e.target.closest?.('[data-toggle-full]');
+    if (foldBtn) {
+      e.stopPropagation();
+      const idx = Number(foldBtn.getAttribute('data-toggle-full'));
+      if (d.fullExpanded.has(idx)) d.fullExpanded.delete(idx);
+      else d.fullExpanded.add(idx);
+      patchEntryCardByIndex(idx);
+      return;
+    }
+    const headEl = e.target.closest?.('[data-toggle-entry]');
+    if (headEl) {
+      handleToggleEntry(headEl);
+    }
+  });
+
+  hostEl?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const headEl = e.target.closest?.('[data-toggle-entry]');
+    if (!headEl || e.target.closest?.('[data-copy-entry]')) return;
+    e.preventDefault();
+    handleToggleEntry(headEl);
+  });
+
+  footerEl?.addEventListener('click', (e) => {
+    if (e.target.closest?.('#btn-drawer-more-local')) {
+      appendNextDrawerBatch();
+    } else if (e.target.closest?.('#btn-drawer-more')) {
+      void openContextItem(d.itemId, { append: true });
+    }
+  });
+
+  if (bodyEl) {
+    d.scrollEl = bodyEl;
+    d.scrollHandler = () => {
+      if (topBtn) topBtn.hidden = bodyEl.scrollTop <= 420;
+    };
+    bodyEl.addEventListener('scroll', d.scrollHandler, { passive: true });
+  }
+  topBtn?.addEventListener('click', () => {
+    bodyEl?.scrollTo?.({ top: 0, behavior: 'smooth' });
+  });
+
+  if (typeof IntersectionObserver === 'function' && bodyEl && sentinelEl) {
+    d.observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((ent) => ent.isIntersecting)) {
+          if (d.detail && d.renderedCount < d.matchedEntries.length) {
+            appendNextDrawerBatch();
+          }
+        }
+      },
+      { root: bodyEl, rootMargin: '300px' }
+    );
+    d.observer.observe(sentinelEl);
+  }
 }
 
 function render() {
@@ -811,9 +1314,11 @@ function render() {
   const lang = currentLang();
   document.documentElement.lang = lang;
 
-  // Preserve input focus & cursor position across redraws
-  const activeId = document.activeElement?.id;
-  const selStart = typeof document.activeElement?.selectionStart === 'number' ? document.activeElement.selectionStart : null;
+  // Only preserve focus if the focused element lives inside #app (never disrupt drawer typing/IME).
+  const activeEl = document.activeElement;
+  const shouldRestoreFocus = Boolean(activeEl && appEl.contains(activeEl) && activeEl.id);
+  const activeId = shouldRestoreFocus ? activeEl.id : null;
+  const selStart = shouldRestoreFocus && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
 
   let mainHtml = '';
   if (state.error) {
@@ -848,11 +1353,11 @@ function render() {
     `;
   }
 
-  appEl.innerHTML = renderTopbar(t) + mainHtml + renderDrawer(t);
+  appEl.innerHTML = renderTopbar(t) + mainHtml;
   bindEvents();
 
   if (activeId) {
-    const el = document.getElementById(activeId);
+    const el = appEl.querySelector(`#${CSS.escape ? CSS.escape(activeId) : activeId}`);
     if (el) {
       el.focus();
       if (selStart !== null && typeof el.setSelectionRange === 'function') {
@@ -894,6 +1399,7 @@ function bindEvents() {
   document.getElementById('btn-lang')?.addEventListener('click', () => {
     state.langOverride = currentLang() === 'zh-CN' ? 'en' : 'zh-CN';
     render();
+    refreshDrawerChromeForLang();
   });
 
   document.getElementById('btn-export')?.addEventListener('click', async () => {
@@ -1001,52 +1507,37 @@ function bindEvents() {
       render();
     });
   });
+}
 
-  // Drawer events
-  document.getElementById('btn-drawer-close')?.addEventListener('click', closeDrawer);
-  document.getElementById('drawer-backdrop')?.addEventListener('click', (e) => {
-    if (e.target.id === 'drawer-backdrop') closeDrawer();
-  });
-  document.getElementById('drawer-search')?.addEventListener('input', (e) => {
-    state.drawer.search = e.target.value;
-    render();
-  });
-  document.getElementById('btn-drawer-copy')?.addEventListener('click', async () => {
-    const detail = state.drawer.detail;
-    if (!detail) return;
-    const text = detail.entries.map((e) => `--- #${e.index} ${e.roleOrTool || e.title} ---\n${e.content}`).join('\n\n');
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
-    }
-    state.drawer.copied = true;
-    render();
-    setTimeout(() => {
-      state.drawer.copied = false;
-      if (state.drawer.open) render();
-    }, 1500);
-  });
-  document.getElementById('btn-drawer-more')?.addEventListener('click', () => {
-    void openContextItem(state.drawer.itemId, { append: true });
-  });
-  appEl.querySelectorAll('[data-toggle-entry]').forEach((head) => {
-    head.addEventListener('click', () => {
-      const idx = Number(head.getAttribute('data-toggle-entry'));
-      if (state.drawer.collapsed.has(idx)) state.drawer.collapsed.delete(idx);
-      else state.drawer.collapsed.add(idx);
-      render();
-    });
-  });
+function getDrawerFocusableElements() {
+  const panel = drawerRootEl.querySelector('.drawer-panel');
+  if (!panel) return [];
+  return [...panel.querySelectorAll('button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+    .filter((el) => !el.hidden && el.getClientRects().length > 0);
 }
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && state.drawer.open) closeDrawer();
+  if (!state.drawer.open) return;
+  if (e.key === 'Escape') {
+    closeDrawer();
+    return;
+  }
+  if (e.key === 'Tab') {
+    const focusables = getDrawerFocusableElements();
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey) {
+      if (active === first || !drawerRootEl.contains(active)) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (active === last || !drawerRootEl.contains(active)) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
 });
 
 // Wire Orca events and custom editor document handshake

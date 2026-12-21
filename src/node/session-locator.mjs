@@ -284,18 +284,26 @@ export function createSessionLocator({ home = homedir(), claudeDir = '', codexDi
 
   /**
    * Reads non-secret pane account label mapping from Orca's codex-pane-accounts.json.
+   * Resolves managed accountId entries against documented `orca account list` metadata when available.
    */
-  async function readPaneAccountLabels() {
+  async function readPaneAccountLabels(orcaAccounts = null) {
     try {
       const raw = await readFile(paneAccountsFile, 'utf8');
       const obj = JSON.parse(raw);
       const panes = obj && typeof obj.panes === 'object' ? obj.panes : {};
+      const byId = orcaAccounts?.byAccountId && typeof orcaAccounts.byAccountId === 'object'
+        ? orcaAccounts.byAccountId
+        : {};
       const out = {};
       for (const [key, val] of Object.entries(panes)) {
         if (typeof val === 'string' && val.trim()) {
           out[key] = val.trim();
         } else if (val && typeof val === 'object') {
-          const label = String(val.email || val.label || val.accountName || val.name || '').trim();
+          const accountId = typeof val.accountId === 'string' ? val.accountId.trim() : '';
+          const mapped = accountId ? byId[accountId] : null;
+          const label = String(
+            mapped?.email || mapped?.label || val.email || val.label || val.accountName || val.name || ''
+          ).trim();
           if (label) out[key] = label;
         }
       }

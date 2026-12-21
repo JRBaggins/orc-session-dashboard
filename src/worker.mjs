@@ -7,6 +7,7 @@ import { buildContextItemDetail, buildTurnContext } from './core/context-builder
 import { buildMergedSession } from './core/merger.mjs';
 import { createCatalogLoader } from './node/catalog-loader.mjs';
 import { createMagpieReader } from './node/magpie-reader.mjs';
+import { createOrcaAccountReader } from './node/orca-accounts.mjs';
 import { createSessionLocator } from './node/session-locator.mjs';
 
 const ANSWER_MAX_BYTES = 880 * 1024; // Strictly below Orca's 1 MiB IPC cap
@@ -54,9 +55,10 @@ function jsonBytes(obj) {
 
 export async function startWorker(
   orca,
-  { now = () => Date.now(), home, magpieBin = '', catalogPaths = null, notifyMs = 500 } = {}
+  { now = () => Date.now(), home, magpieBin = '', orcaBin = '', catalogPaths = null, notifyMs = 500 } = {}
 ) {
   const gateway = createMagpieReader({ home, magpieBin, now });
+  const orcaAccountsReader = createOrcaAccountReader({ home, orcaBin, now });
   const catalogLoader = createCatalogLoader({ home, catalogPaths });
   const locator = createSessionLocator({ home });
 
@@ -176,13 +178,14 @@ export async function startWorker(
     const activeRow = (wantedWorkspaceId && rows.find((r) => r.id === wantedWorkspaceId)) || focusedRow;
     const cwd = activeRow?.path || '';
 
-    const [agentsRes, gatewaySessions, activeAccounts, paneAccounts, catalog] = await Promise.all([
+    const [agentsRes, gatewaySessions, activeAccounts, orcaAccounts, catalog] = await Promise.all([
       call('agents.list', activeRow?.id ? { workspaceId: activeRow.id } : undefined),
       gateway.listSessions(),
       gateway.readActiveAccounts(),
-      locator.readPaneAccountLabels(),
+      orcaAccountsReader.readAccounts(),
       catalogLoader.load(),
     ]);
+    const paneAccounts = await locator.readPaneAccountLabels(orcaAccounts);
     lastCatalog = catalog;
 
     const liveAgents = Array.isArray(agentsRes?.agents) ? agentsRes.agents : [];
@@ -255,6 +258,7 @@ export async function startWorker(
       parsed: parsed || { agentKind: selectedSession.agent, turns: [], contextEvents: [], shapes: {} },
       magpieRows: gatewayRows,
       activeAccounts,
+      orcaAccounts,
       paneAccount,
       includePredictions,
       sessionMeta: selectedSession,
@@ -278,9 +282,12 @@ export async function startWorker(
       turnNumber: t.turnNumber,
       timestampMs: t.timestampMs,
       model: clipText(t.model, 120),
+      modelLabel: clipText(t.modelLabel || t.model, 120),
       servedModel: clipText(t.servedModel, 120),
+      servedModelLabel: clipText(t.servedModelLabel || t.servedModel, 120),
       provider: clipText(t.provider, 80),
       account: clipText(t.account, 120),
+      accountSub: clipText(t.accountSub || '', 80),
       accountSource: t.accountSource,
       effort: t.effort ? clipText(t.effort, 40) : null,
       swapped: t.swapped,
@@ -342,13 +349,17 @@ export async function startWorker(
       models: merged.models.map((m) => ({
         ...m,
         model: clipText(m.model, 120),
+        modelLabel: clipText(m.modelLabel || m.model, 120),
         account: clipText(m.account, 120),
+        accountSub: clipText(m.accountSub || '', 80),
         provider: clipText(m.provider, 80),
       })),
       errors: merged.errors.slice(0, 100).map((e) => ({
         ...e,
         model: clipText(e.model, 120),
+        modelLabel: clipText(e.modelLabel || e.model, 120),
         account: clipText(e.account, 120),
+        accountSub: clipText(e.accountSub || '', 80),
         message: clipText(e.message, 240),
       })),
       hiddenPredictionsCount: merged.hiddenPredictionsCount,
@@ -428,10 +439,13 @@ export async function startWorker(
       host: rawRouting.host ? clipText(rawRouting.host, 160) : null,
       endpoint: rawRouting.endpoint ? clipText(rawRouting.endpoint, 240) : null,
       requestedModel: clipText(rawRouting.requestedModel || turn.model, 120),
+      requestedModelLabel: clipText(rawRouting.requestedModelLabel || turn.modelLabel || turn.model, 120),
       servedModel: clipText(rawRouting.servedModel || turn.servedModel, 120),
+      servedModelLabel: clipText(rawRouting.servedModelLabel || turn.servedModelLabel || turn.servedModel, 120),
       provider: clipText(rawRouting.provider || turn.provider, 80),
       swapped: Boolean(rawRouting.swapped),
       account: clipText(rawRouting.account || turn.account, 120),
+      accountSub: clipText(rawRouting.accountSub || turn.accountSub || '', 80),
       accountSource: clipText(rawRouting.accountSource || turn.accountSource, 48),
       effort: rawRouting.effort ? clipText(rawRouting.effort, 40) : null,
       kind: clipText(rawRouting.kind || 'chat', 48),
@@ -454,9 +468,12 @@ export async function startWorker(
       turnNumber: turn.turnNumber,
       timestampMs: turn.timestampMs,
       model: clipText(turn.model, 120),
+      modelLabel: clipText(turn.modelLabel || turn.model, 120),
       servedModel: clipText(turn.servedModel, 120),
+      servedModelLabel: clipText(turn.servedModelLabel || turn.servedModel, 120),
       provider: clipText(turn.provider, 80),
       account: clipText(turn.account, 120),
+      accountSub: clipText(turn.accountSub || '', 80),
       accountSource: turn.accountSource,
       effort: turn.effort ? clipText(turn.effort, 40) : null,
       isPrediction: turn.isPrediction,

@@ -21,6 +21,8 @@ const EFFORT_SUFFIXES = [
 ];
 
 const MODEL_ALIASES = {
+  'gemini-pro-orchestrator-neon': 'gemini-4-neon',
+  'gemini-pro-orchestrator-carbon': 'gemini-4-carbon',
   'gemini-pro-orchestrator': 'gemini-4-carbon',
   'gemini-flash-worker-agy': 'gemini-4-hydrogen',
   'gemini-4-hydrogen-tiered-high': 'gemini-4-hydrogen',

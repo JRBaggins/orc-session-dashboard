@@ -36,6 +36,7 @@ function extractEntry(modelObj) {
   const cacheWriteRaw = isV2 ? cost.text.cache_write?.price : cost.cache_write;
   const cacheWrite1hRaw = isV2 ? cost.text.cache_write_1h?.price : cost.cache_write_1h;
   const lim = Number(modelObj?.limit?.context ?? modelObj?.context_window);
+  const displayName = typeof modelObj?.name === 'string' && modelObj.name.trim() ? modelObj.name.trim() : null;
   return {
     input: Number.isFinite(input) ? input : 0,
     output: Number.isFinite(output) ? output : 0,
@@ -44,6 +45,7 @@ function extractEntry(modelObj) {
     cacheWrite1h: cacheWrite1hRaw !== undefined ? Number(cacheWrite1hRaw) : undefined,
     tiers: Array.isArray(cost.tiers) ? cost.tiers : [],
     contextWindow: Number.isFinite(lim) && lim > 0 ? lim : null,
+    displayName,
   };
 }
 
