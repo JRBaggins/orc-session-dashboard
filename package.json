@@ -1,7 +1,7 @@
 {
   "name": "orc-session-dashboard",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Orca plugin displaying current session usage, per-turn routing and accounts, and interactive context window inspection.",
   "scripts": {

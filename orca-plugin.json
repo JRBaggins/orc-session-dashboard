@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "orc-session-dashboard",
   "name": "Session Dashboard",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Session usage and context window dashboard for Orca: KPI totals (tokens, TPS, cache hit rate, requests, cost, errors), per-model and account breakdown, per-turn routing list, interactive context window treemap, and click-to-inspect full context contents.",
   "author": {
     "name": "JRBaggins",
