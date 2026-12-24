@@ -303,7 +303,7 @@ test('discoverSessions skips escaping symlinks before reading head bytes and pre
 test('manifest, README, view assets, and exported snapshot JSON contain no magpie branding', async () => {
   const root = new URL('..', import.meta.url).pathname;
   const banned = /magpie/i;
-  for (const rel of ['package.json', 'orca-plugin.json', 'README.md']) {
+  for (const rel of ['package.json', 'orca-plugin.json', 'README.md', 'README.zh-CN.md', 'docs/ARCHITECTURE.md', 'docs/ARCHITECTURE.zh-CN.md']) {
     const content = await readFile(join(root, rel), 'utf8');
     assert.equal(banned.test(content), false, `${rel} must not contain banned branding`);
   }
