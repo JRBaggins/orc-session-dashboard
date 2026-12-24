@@ -69,12 +69,12 @@ When you code with AI agents like **Claude Code**, **Codex**, or **Antigravity**
 
 ---
 
-## How It Works & Technology (Simple Overview)
+## How It Works
 
 Everything runs **locally on your computer** in 4 simple steps — nothing is uploaded anywhere:
 
 1. **Read local logs**: A lightweight background helper (Orca *trusted worker*) reads the session transcripts that Claude Code, Codex, and Antigravity already save on disk, plus non-secret account labels from `orca account list --json` (and optional local gateway usage logs if installed).
-2. **Clean up & calculate**: Pure JavaScript modules normalize token counts (avoiding double-counted cache tokens), match friendly model names, and calculate cost using effective gateway prices, Claude's recorded session bill (when predictions are enabled and no ledger prices exist), or a multi-tier pricing catalog.
+2. **Clean up & calculate**: Pure JavaScript modules normalize token counts (avoiding double-counted cache tokens), match friendly model names, and calculate cost using effective gateway prices, the model's recorded session bill (when available, predictions are enabled, and no ledger prices exist), or a multi-tier pricing catalog.
 3. **Send safe slices to the UI**: Before sending data to the window, the worker rebuilds the 7-category Context Window breakdown and splits oversized text into safe chunks (`< 880 KiB` per message) so even huge logs never freeze Orca.
 4. **Render smoothly with zero bloat**: The interface uses plain web standards — no heavy frameworks — keeping the dashboard open in one area and the slide-over reader drawer isolated in another, so 4-second live updates never jump your scroll position.
 

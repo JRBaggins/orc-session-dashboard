@@ -114,7 +114,7 @@ Each turn is assigned a subscription bucket (`agy`, `codex`, `claude`, or an exp
 
 ### Cost Precedence & Pricing Rules
 1. **Gateway ledger effective price** (`costSource: "ledger"`), if present for the request.
-2. **Claude session `cost-state` total** (`costSource: "claude-cost-state"`), used only when `includePredictions` is enabled and **zero** gateway ledger prices exist (`ledgerCostCount === 0`); mixing ledger-priced and catalog-priced turns produces `costSource: "mixed"` (while ledger-priced plus unpriced turns report `costSource: "ledger"` with `unpricedCount > 0`).
+2. **Model session bill (currently Claude `cost-state`)** (`costSource: "claude-cost-state"`), used only when `includePredictions` is enabled and **zero** gateway ledger prices exist (`ledgerCostCount === 0`); mixing ledger-priced and catalog-priced turns produces `costSource: "mixed"` (while ledger-priced plus unpriced turns report `costSource: "ledger"` with `unpricedCount > 0`).
 3. **Multi-tier catalog engine** (`costSource: "catalog"`):
    - Checks optional dynamic local catalog first (supporting v1 flat and v2 nested `cost.text` formats), falling back to built-in verified rates (`src/core/pricing.mjs`).
    - Resolves canonical aliases (e.g., `gemini-pro-orchestrator-neon → gemini-4-neon`, `gemini-pro-orchestrator → gemini-4-carbon`, `gemini-flash-worker-agy → gemini-4-hydrogen`), strips provider prefixes (`vendor/...`), variant tags (`@default`), effort/mode suffixes (`-high`, `-medium`, `-thinking`, `-fast`, etc.), and `YYYYMMDD` snapshot dates.

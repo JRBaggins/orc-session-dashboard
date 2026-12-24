@@ -114,7 +114,7 @@ Claude 与 Codex 的根目录均可在插件设置（`claudeDir`、`codexDir`）
 
 ### 费用优先级与计价规则
 1. **本地网关记录的生效价格**（`costSource: "ledger"`）。
-2. **Claude 会话 `cost-state` 总账单**（`costSource: "claude-cost-state"`）：仅在开启 `includePredictions` 且**没有任何**网关实付价（`ledgerCostCount === 0`）时使用；同时存在网关价与目录价轮次时为 `costSource: "mixed"`（网关价 + 未定价轮次仍报 `costSource: "ledger"` 并计入 `unpricedCount`）。
+2. **大模型会话账单（当前为 Claude `cost-state`）**（`costSource: "claude-cost-state"`）：仅在开启 `includePredictions` 且**没有任何**网关实付价（`ledgerCostCount === 0`）时使用；同时存在网关价与目录价轮次时为 `costSource: "mixed"`（网关价 + 未定价轮次仍报 `costSource: "ledger"` 并计入 `unpricedCount`）。
 3. **多层目录算价引擎**（`costSource: "catalog"`）：
    - 优先使用可选本地动态目录（兼容 v1 扁平与 v2 嵌套 `cost.text` 结构），未命中时回退至内置校验费率（`src/core/pricing.mjs`）。
    - 解析别名（如 `gemini-pro-orchestrator-neon → gemini-4-neon`、`gemini-pro-orchestrator → gemini-4-carbon`、`gemini-flash-worker-agy → gemini-4-hydrogen`），自动剥离供应商前缀、变体标签（`@default`）、推理强度后缀（`-high`、`-medium`、`-thinking` 等）及日期快照。
