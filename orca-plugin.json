@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "orc-session-dashboard",
   "name": "Session Dashboard",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Session usage and context window dashboard for Orca: KPI totals (tokens, TPS, cache hit rate, requests, cost, errors), per-model and account breakdown, per-turn routing list, interactive context window treemap, and click-to-inspect full context contents.",
   "author": {
     "name": "JRBaggins",
@@ -37,6 +37,11 @@
       "path": "assets/screenshot-zh.webp",
       "alt": "Compact 480px right-sidebar panel views in light and dark themes with built-in Simplified Chinese localization",
       "caption": "Responsive 480px right-sidebar panel and built-in English / Simplified Chinese UI"
+    },
+    {
+      "path": "assets/screenshot-loader.webp",
+      "alt": "Side-by-side light and dark living 7-category context window treemap loading animations with staged status text",
+      "caption": "Domain-native living context treemap loading state (Light & Dark)"
     }
   ],
   "engines": {
